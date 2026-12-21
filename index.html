@@ -1172,7 +1172,7 @@ const online = { active:false, spectator:false, pending:false, kicked:false,
   lobbyWaitTimer:null, lastTableReadAt:0,
   heartbeatTimer:null, heartbeatInFlight:false, lastAliveWriteAt:0,
   presenceTs:{}, presenceClient:{}, presenceCheckedAt:{},
-  presenceInFlight:{} };
+  presenceInFlight:{}, fastFinish:null, lobbyFastFinishAt:0 };
 let savedBalances = {};      // { 家人名字: 目前點數 }
 let savedAt = null;          // 上次成功存檔時間（ms）
 let handSerialCounter = 0;   // 跨場次遞增，避免重開後紀錄 serial 撞號被誤判重複
@@ -1233,6 +1233,7 @@ function newGameState(players){
     handSeed:null, wallHash:null, initialWall:[], actionLog:[], handSnapshot:null,
     onlineClaim:null, pendingDraw:null, pendingJoins:[], waiting:[], freshMatchPending:false,
     lastResult:null, lastEvent:null, diceRolls:null, turnStartedAt:0, recordCount:0,
+    fastFinishBy:null, fastFinishAt:0, fastFinishPendingClaim:null,
   };
 }
 function humanSeat(){
@@ -1243,27 +1244,45 @@ function humanSeat(){
 }
 function canDriveSeat(seat){
   if (!online.active) return true;
+  if (online.fastFinish) return true;   // 快速代打驅動者打四家
   const p = G.seats[seat].player;
   if (p.controller === 'human') return true;          // 自己的座位（代打）
   return online.isHost;                                 // 電腦／離線真人由桌主驅動
 }
-/* 無真人在線＝牌局暫停：四個座位都代打／離線（或全是電腦代打座位）、
-   大廳也沒有在線等待的真人時，電腦不再自己打下去浪費額度，
-   大廳與牌桌都顯示「無真人在線，牌局暫停」，不再假裝進行中。
-   代打但人還在線（心跳正常）不算離開，照常連續代打；
-   按離開轉電腦代打座位、或 90 秒無心跳判定離線後，才算無真人在線。
-   有真人回來入座（繼續這一局或開新局）才恢復驅動。 */
-const ONLINE_PAUSED_MSG = '無真人在線，牌局暫停：四個座位都代打／離線，' +
-  '電腦不再自己打下去；有真人入座可繼續這一局或開新局';
+/* 無真人座位在線＝電腦快速代打完這一局（不暫停、不開新局）：
+   四個座位都代打／離線／電腦、沒有真人坐在桌上打時，任何還連著
+   的 client（觀戰／大廳等待／最後離開的人／剛入座的人／看大廳的人）
+   自動接手當驅動者：極快速度在本機把這一局打完，過程中不逐歩
+   同步寫入（省額度），只在接手時寫一次牌桌、結算時寫結算與
+   回大廳狀態；打完進大廳等待，真人入座按開始才開新局。
+   代打但人還在線坐在桌上（心跳正常）不算離開，照常連續代打；
+   單機練習完全不受影響，維持慢慢代打／觀戰。
+   若所有裝置都關掉，沒有 client 能跑程式，這一局會停在 server
+   上；下一個打開頁面看大廳／入座／觀戰的人一連上就自動快速
+   打完回大廳，不用手動清桌。 */
+const ONLINE_FAST_FINISH_MSG = '無真人在線：電腦快速代打完這一局，' +
+  '結算後回大廳等待（不開新局）';
+const ONLINE_FAST_FINISH_STALE_MS = 60000;
 function snapshotHasLiveHuman(snap){
   if (!snap || !Array.isArray(snap.seats)) return false;
   if (snap.seats.some(ss => ss.kind === 'human' && !ss.offline)) return true;
   return (snap.pendingJoins || []).concat(snap.waiting || [])
     .some(j => j && !j.offline);
 }
-function snapshotTablePaused(snap){
+function snapshotHasSeatedLiveHuman(snap){
+  return !!snap && Array.isArray(snap.seats) &&
+    snap.seats.some(ss => ss.kind === 'human' && !ss.offline);
+}
+/* 這一局需要快速打完：打一半（擲骰／發牌／出牌／判定）或已結算
+   還沒回大廳，且桌上沒有真人座位在線（大廳等待的人不算坐在
+   桌上，他們等的是這一局打完進大廳）。 */
+function snapshotNeedsFastFinish(snap){
   return !!snap && !!snap.phase && snap.phase !== 'idle' &&
-    !snapshotHasLiveHuman(snap);
+    !snapshotHasSeatedLiveHuman(snap);
+}
+function snapshotFastFinishFresh(snap){
+  return !!snap && !!snap.fastFinishBy &&
+    Date.now() - (snap.fastFinishAt || 0) < ONLINE_FAST_FINISH_STALE_MS;
 }
 function onlineHasLiveHuman(){
   if (!online.active || !G) return true;
@@ -1272,15 +1291,27 @@ function onlineHasLiveHuman(){
   return visibleJoins((G.pendingJoins || []).concat(G.waiting || []))
     .some(j => !j.offline);
 }
-function onlineTablePaused(){
-  return online.active && !!G && G.phase !== 'idle' && !onlineHasLiveHuman();
+function onlineHasSeatedLiveHuman(){
+  return !!G && G.seats.some(seat => seat.player.controller !== 'ai' &&
+    !seat.player.offline);
 }
-/* 線上驅動守衛：無真人在線暫停，或本頁已切走／隱藏（心跳也停），
-   就不驅動電腦、不寫入；回到頁面或真人入座後再恢復。
+function onlineNeedsFastFinish(){
+  return online.active && !!G && G.phase !== 'idle' &&
+    !onlineHasSeatedLiveHuman();
+}
+function onlineFastFinishByOther(){
+  return !!G && !!G.fastFinishBy && G.fastFinishBy !== online.clientId &&
+    Date.now() - (G.fastFinishAt || 0) < ONLINE_FAST_FINISH_STALE_MS;
+}
+/* 線上驅動守衛：頁面隱藏、無真人座位但還沒接手快速代打、或別人
+   正在快速代打時，不驅動電腦；接手成功後由驅動者極快打完。
    其他在線真人會接手桌主，不靠隱藏頁面在背景自己打。 */
 function onlineDrivingBlocked(){
-  return onlineTablePaused() ||
-    (online.active && typeof document !== 'undefined' && document.hidden);
+  if (!online.active) return false;
+  if (typeof document !== 'undefined' && document.hidden) return true;
+  if (online.fastFinish) return !online.fastFinish.claimed;
+  if (onlineFastFinishByOther()) return true;
+  return onlineNeedsFastFinish();
 }
 function seatWind(seat){ return (seat - G.dealerSeat + 4) % 4; }
 /* 一將 = 東風圈→南風圈→西風圈→北風圈，每圈四莊（連莊不換莊）。
@@ -1299,6 +1330,7 @@ function reserve(){ return Math.max(0, 16 - G.totalKongs); }   // 尾牌 16 張�
 function drawable(){ return Math.max(0, G.wall.length - reserve()); }
 function isAutoSeat(seat){
   const p = G.seats[seat].player;
+  if (online.active && online.fastFinish) return true;
   if (online.active){
     if (p.controller === 'ai') return true;
     if (p.controller === 'remote') return !!p.auto;   // 線上真人只有開代打/離線逾時才由電腦打
@@ -1310,6 +1342,8 @@ function isAutoSeat(seat){
    電腦自己（controller='ai'）不算代打，輸贏記它自己名下。 */
 function isSubstituteSeat(seat){
   const p = G.seats[seat].player;
+  if (online.active && online.fastFinish)
+    return p.controller !== 'ai' || !!p.substituteFace;
   if (online.active){
     if (p.controller === 'ai') return !!p.substituteFace; // 真人離開後電腦接手，錢記本人
     if (p.controller === 'remote') return !!p.auto;
@@ -1503,7 +1537,7 @@ function startHand(seedOverride){
     dealer.drawn = dealer.hand[dealer.hand.length - 1];
     setMessage('莊家 ' + dealer.player.name + ' 先打');
     beginDiscardPhase(G.dealerSeat, { canTsumo:true, tenhou:true, forbidden:[] });
-  }, Math.min(settings.speed, 600));
+  }, online.fastFinish ? 0 : Math.min(settings.speed, 600));
 }
 /* 把手中的花牌亮出並從尾牌補牌；回傳 true 表示已因八仙/七搶一結束 */
 function replaceFlowersInHand(seat){
@@ -1541,11 +1575,15 @@ function revealFlower(seat, flower){
 function drawFor(seat, opts){
   opts = opts || {};
   if (onlineDrivingBlocked()){
-    // 無真人在線／頁面隱藏：保留待摸狀態暫停，真人回來後由桌主補摸繼續
+    // 無真人座位：保留待摸狀態，自動接手快速代打完這一局；
+    // 頁面隱藏／別人快速代打中就先停在這一步等驅動者
     G.pendingDraw = { seat:seat, replacement:!!opts.replacement,
       kongWin:!!opts.kongWin };
-    setMessage(ONLINE_PAUSED_MSG);
-    render();
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   G.pendingDraw = null;
@@ -1595,9 +1633,12 @@ function beginDiscardPhase(seat, ctx){
   ui.noKong = false;               // 每回合重新給槓／不槓的選擇
   ui.selected = G.seats[seat].drawn;
   if (onlineDrivingBlocked()){
-    // 無真人在線／頁面隱藏：停在這一步，不排電腦出牌；回來後繼續
-    setMessage(ONLINE_PAUSED_MSG);
-    render();
+    // 無真人座位：自動接手快速代打完這一局，不停在這一步
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   // 玩家打牌時預選建議的最無用牌（可直接按「打出」，也可改選別張）
@@ -1607,7 +1648,8 @@ function beginDiscardPhase(seat, ctx){
   }
   render();
   if (isAutoSeat(seat)){
-    if (canDriveSeat(seat)) later(() => aiTurnAction(seat), settings.speed);
+    if (canDriveSeat(seat)) later(() => aiTurnAction(seat),
+          online.fastFinish ? 0 : settings.speed);
   } else if (isTenpaiLocked(seat) &&
              (!online.active || G.seats[seat].player.controller === 'human')){
     // 聽牌鎖定：摸什麼打什麼；可自摸／有槓機會時先停下來問
@@ -1630,8 +1672,11 @@ function beginDiscardPhase(seat, ctx){
 }
 function aiTurnAction(seat, opts){
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
-    render();
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   if (G.phase !== 'discard' || G.turn !== seat) return;
@@ -1749,7 +1794,7 @@ function doDiscard(seat, tile){
   // 其他人輪詢採用結果；出牌者斷線時桌主逾時接手判定。
   if (!online.active || canDriveSeat(seat))
     later(() => resolveClaims(seat, tile),
-          online.active ? 150 : Math.min(settings.speed, 450));
+          online.fastFinish ? 0 : online.active ? 150 : Math.min(settings.speed, 450));
 }
 
 /* ---------- 吃碰槓胡判定 ----------
@@ -1849,8 +1894,11 @@ function aiDecideClaim(seat, discarder, tile, opts){
 }
 function resolveClaims(discarder, tile){
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
-    render();
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   if (G.phase === 'over') return;
@@ -1889,14 +1937,16 @@ function executeBestClaim(discarder, tile, claims){
   if (!claims.length){
     G.pendingDraw = { seat:nextSeat(discarder), replacement:false, kongWin:false };
     render();
-    later(() => drawFor(nextSeat(discarder)), Math.min(settings.speed, 500));
+    later(() => drawFor(nextSeat(discarder)),
+          online.fastFinish ? 0 : Math.min(settings.speed, 500));
     return;
   }
   const bestTier = Math.max.apply(null, claims.map(c => c.tier));
   const top = claims.filter(c => c.tier === bestTier);
   // 截胡：離放槍者最近（順序最先）者得
   top.sort((a,b) => ((a.seat - discarder + 4) % 4) - ((b.seat - discarder + 4) % 4));
-  later(() => executeClaim(discarder, tile, top[0]), Math.min(settings.speed, 500));
+  later(() => executeClaim(discarder, tile, top[0]),
+        online.fastFinish ? 0 : Math.min(settings.speed, 500));
 }
 function promptHumanClaim(discarder, tile, opts, onlyHu, aiClaims){
   ui.pending = { kind:'claim', discarder:discarder, tile:tile, opts:opts,
@@ -1968,8 +2018,15 @@ function humanClaimChoice(choice, comboIndex){
 }
 function executeClaim(discarder, tile, claim){
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
-    render();
+    // 判定結果已定：先記下待執行，快速代打接手後照樣執行這一步
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther() &&
+        !online.fastFinish){
+      G.fastFinishPendingClaim = { discarder:discarder, tile:tile,
+        claim:claim };
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   const seat = claim.seat;
@@ -1997,7 +2054,8 @@ function executeClaim(discarder, tile, claim){
       G.totalKongs++;
       G.pendingDraw = { seat:seat, replacement:true, kongWin:true };
       render();
-      later(() => drawFor(seat, { replacement:true, kongWin:true }), Math.min(settings.speed, 500));
+      later(() => drawFor(seat, { replacement:true, kongWin:true }),
+            online.fastFinish ? 0 : Math.min(settings.speed, 500));
     } else {
       beginDiscardPhase(seat, { canTsumo:false, forbidden:[tile] });  // 碰後不能打同張
     }
@@ -2111,7 +2169,8 @@ function completeKong(seat, k){
   logAction(s.player.name + (k.kind === 'concealed' ? ' 暗槓 ' : ' 加槓 ') + tileName(k.tile));
   announce('槓', s.player.name);
   render();
-  later(() => drawFor(seat, { replacement:true, kongWin:true }), Math.min(settings.speed, 500));
+  later(() => drawFor(seat, { replacement:true, kongWin:true }),
+            online.fastFinish ? 0 : Math.min(settings.speed, 500));
 }
 
 /* ---------- 結算 ----------
@@ -2149,7 +2208,8 @@ function settleWin(result){
     isTsumo:result.isTsumo, payer:result.payer, items:scored.items,
     totalTai:scored.total, payments:money.payments, gain:money.gain,
     hand:handForScore, special:null, entry:entry };
-  if (online.active) onlineWriteSettlement(entry);
+  const settlePromise = online.active
+    ? onlineWriteSettlement(entry, !!online.fastFinish) : null;
   logAction(winnerSeat.player.name + (result.isTsumo ? ' 自摸 ' : ' 胡 ') +
             tileName(result.winTile) + '，' +
             (scored.items.map(i => i.name + i.tai + '台').join('、') || '無台') +
@@ -2157,6 +2217,10 @@ function settleWin(result){
   announce(result.isTsumo ? '自摸' : '胡', winnerSeat.player.name);
   prepareNextHand(result.winner, false);
   render();
+  if (online.fastFinish){
+    finishOnlineFastFinish(entry, settlePromise);
+    return;
+  }
   showWinOverlay({
     winner:result.winner, winTile:result.winTile, isTsumo:result.isTsumo,
     payer:result.payer, items:scored.items, totalTai:scored.total,
@@ -2176,11 +2240,16 @@ function settleSpecialWin(winner, name, tai, payer){
     isTsumo:payer == null, payer:payer, items:[{ name:name, tai:tai }],
     totalTai:tai, payments:money.payments, gain:money.gain,
     hand:G.seats[winner].hand.slice(), special:name, entry:entry };
-  if (online.active) onlineWriteSettlement(entry);
+  const settlePromise = online.active
+    ? onlineWriteSettlement(entry, !!online.fastFinish) : null;
   logAction(G.seats[winner].player.name + ' ' + name + '，' + tai + ' 台，得 ' + money.gain + ' 點');
   announce(name, G.seats[winner].player.name);
   prepareNextHand(winner, false);
   render();
+  if (online.fastFinish){
+    finishOnlineFastFinish(entry, settlePromise);
+    return;
+  }
   showWinOverlay({
     winner:winner, winTile:null, isTsumo:payer == null, payer:payer,
     items:[{ name:name, tai:tai }], totalTai:tai,
@@ -2196,11 +2265,16 @@ function settleDraw(){
   const entry = recordSettlement({ winner:null, type:'流局', payer:null,
                      items:[], totalTai:0, payments:[], gain:0 });
   G.lastResult = { serial:G.handSerial, winner:null, entry:entry };
-  if (online.active) onlineWriteSettlement(entry);
+  const settlePromise = online.active
+    ? onlineWriteSettlement(entry, !!online.fastFinish) : null;
   logAction('流局，莊家連莊');
   announce('流局', '');
   prepareNextHand(null, true);
   render();
+  if (online.fastFinish){
+    finishOnlineFastFinish(entry, settlePromise);
+    return;
+  }
   showDrawOverlay();
 }
 function prepareNextHand(winner, isDraw){
@@ -2233,7 +2307,7 @@ function cancelAutoNext(){
 }
 function scheduleAutoNext(){
   cancelAutoNext();
-  if (typeof document === 'undefined' || onlineTablePaused() || !(online.active ? settings.auto : continuousMode()) || !G ||
+  if (typeof document === 'undefined' || onlineNeedsFastFinish() || !(online.active ? settings.auto : continuousMode()) || !G ||
       G.phase !== 'over' ||
       !((online.active && G.freshMatchPending && online.isHost) ||
         (!G.matchOver && G.pendingNext))) return;
@@ -2244,7 +2318,7 @@ function scheduleAutoNext(){
     : ' 秒後自動下一局（按上方「代打」可停，打完北風北自動停）');
   const tick = () => {
     ui.autoNextTimer = null;
-    if (onlineTablePaused() || !(online.active ? settings.auto : continuousMode()) || !G || G.phase !== 'over') return;
+    if (onlineNeedsFastFinish() || !(online.active ? settings.auto : continuousMode()) || !G || G.phase !== 'over') return;
     if (G.matchOver && !(online.active && G.freshMatchPending)) return;
     if (scheduler.paused || onlineDrivingBlocked()){
       ui.autoNextTimer = setTimeout(tick, 1200); return;
@@ -2265,8 +2339,12 @@ function scheduleAutoNext(){
 }
 function goNextHand(){
   cancelAutoNext();
+  if (onlineNeedsFastFinish()){
+    // 無真人座位：不開下一局，回大廳等待
+    maybeStartOnlineFastFinish();
+    return;
+  }
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
     render();
     return;
   }
@@ -2600,7 +2678,7 @@ function renderMatchChip(){
       const pend = pendList.length;
       const freshN = pendList.filter(j => j.choice === 'fresh').length;
       el.textContent = '線上牌桌：' +
-        (onlineTablePaused() ? '無真人在線，牌局暫停 · ' : '') +
+        (onlineNeedsFastFinish() ? '無真人在線，電腦快速代打完這一局 · ' : '') +
         '在線真人 ' + humans + '/4' +
         (pend ? ' · 大廳等待 ' + pend +
           (freshN ? '（等全新局 ' + freshN + '）' : '（下一局加入）') : '') +
@@ -2725,22 +2803,11 @@ function sfx(name){
   setTimeout(tryPlay, 80);   // 部分瀏覽器 promise 先 resolve、state 後翻
 }
 /* ---------- 語音報牌／數台 ---------- */
-/* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」。
-   整句連唸時「罵」容易被吃掉、聽起來不夠罵，所以把「阿」「罵」
-   分成兩段唸：「罵」放慢、拉高音調、加驚嘆，讓 má（去聲）唸滿唸清楚，
-   更接近台語阿嬤 a-má 的重音。（Pan 試聽確認此唸法可以，維持不改。） */
+/* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」，
+   連在一起一口氣唸（不分段、沒有停頓），跟其他名字一樣。 */
 function spokenSegments(text){
-  const parts = String(text).split('阿嬤');
-  if (parts.length === 1) return [{ text: parts[0], rate: 1.05, pitch: 1 }];
-  const segs = [];
-  parts.forEach((part, i) => {
-    if (i > 0){
-      segs.push({ text: '阿', rate: 0.9, pitch: 1 });
-      segs.push({ text: '罵！', rate: 0.7, pitch: 1.15 });
-    }
-    if (part) segs.push({ text: part, rate: 1.05, pitch: 1 });
-  });
-  return segs;
+  return [{ text: String(text).split('阿嬤').join('阿罵'),
+            rate: 1.05, pitch: 1 }];
 }
 function pickZhTwVoice(){
   try {
@@ -2789,7 +2856,8 @@ function stopVoice(){
   if (settings.sound) ensureAudio();   // 取消語音後恢復音效 context
 }
 function announce(word, who){
-  const banner = document.getElementById('banner');
+  const banner = typeof document !== 'undefined' &&
+    document.getElementById('banner');
   if (banner){
     banner.innerHTML = '<span>' + word + '</span>';
     setTimeout(() => { banner.innerHTML = ''; }, 980);
@@ -2820,7 +2888,8 @@ function startHumanTimer(onTimeout, deadlineMs){
   }
   ui.timerActive = true;
   const tick = () => {
-    const el = document.getElementById('timerText');
+    const el = typeof document !== 'undefined' &&
+      document.getElementById('timerText');
     const left = Math.ceil((ui.deadline - Date.now()) / 1000);
     if (el) el.textContent = left > 0
       ? '剩 ' + left + ' 秒' + (online.active ? '（逾時電腦代打）' : '') : '';
@@ -2970,8 +3039,8 @@ function riverHTML(seat){
 function humanStatusHTML(){
   const hs = humanSeat();
   const s = G.seats[hs];
-  if (onlineTablePaused())
-    return '<span class="wait">' + ONLINE_PAUSED_MSG + '</span>';
+  if (onlineNeedsFastFinish())
+    return '<span class="wait">' + ONLINE_FAST_FINISH_MSG + '</span>';
   if (online.active && online.pending)
     return '<span class="wait">你選了下一局加入目前將：這一局打完，下一局換你上場（不中斷當前局）</span>';
   if (online.active && online.spectator && myOnlineEntry() &&
@@ -3075,16 +3144,9 @@ function humanHandHTML(){
 function actionsHTML(){
   const hs = humanSeat();
   let html = '';
-  if (onlineTablePaused()){
-    return '<div id="actions"><span class="hint">' + ONLINE_PAUSED_MSG +
-      '</span>' +
-      (ui.identity != null
-        ? '<button class="act discard" data-act="online-join-resume">' +
-          '入座繼續這一局</button>' +
-          '<button class="pill" data-act="online-join-fresh-lobby">' +
-          '進大廳開新局</button>'
-        : '<span class="hint">回首頁選身分入座後可繼續或開新局</span>') +
-      '</div>';
+  if (onlineNeedsFastFinish()){
+    return '<div id="actions"><span class="hint">' +
+      ONLINE_FAST_FINISH_MSG + '，不用手動清桌</span></div>';
   }
   if (online.active && (online.pending || online.spectator || online.kicked)){
     const entry = myOnlineEntry();
@@ -3305,13 +3367,17 @@ function render(){
 
 /* ---------- 覆蓋畫面：開始／擲骰／結算／規則 ---------- */
 function showOverlay(html){
-  const ov = document.getElementById('overlay');
+  const ov = typeof document !== 'undefined' &&
+    document.getElementById('overlay');
+  if (!ov) return;
   ov.innerHTML = '<div class="card">' + html + '</div>';
   ov.classList.add('show');
 }
 function hideOverlay(){
   stopLobbyPoll();
-  const ov = document.getElementById('overlay');
+  const ov = typeof document !== 'undefined' &&
+    document.getElementById('overlay');
+  if (!ov) return;
   ov.classList.remove('show');
   ov.innerHTML = '';
   stopVoice();
@@ -3375,8 +3441,8 @@ function showStartOverlay(){
     '連續逾時 3 次或離線 90 秒判定離線，座位轉電腦代打（輸贏照算本人），' +
     '回來按「接手自己打」即可。入座／看大廳會先檢查桌上真人心跳，' +
     '逾 90 秒無心跳的殘留座位立刻標離線轉電腦；同身分換裝置回來直接接管舊座位，' +
-    '不會一直看到自己還在桌上。舊局殘留且桌主離線時，新人可接管進大廳開新局。' +
-    '四個座位都代打／離線、無真人在線時，牌局暫停並顯示「無真人在線，牌局暫停」，電腦不再自己打下去；真人入座可繼續這一局或開新局。' +
+    '不會一直看到自己還在桌上。無真人坐在桌上的舊局／殘留局會自動快速打完當前一局結算回大廳，不用手動清桌。' +
+    '四個座位都代打／離線、無真人坐在桌上時，電腦會自動快速代打完這一局（不逐歩同步寫入、省額度），結算後回大廳等待、不開新局，不用手動清桌；真人入座按開始才開新局。單機練習維持慢慢代打／觀戰。' +
     '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置與強制清舊桌（選逸民後，頭像正下方的管理員區兩顆紅色按鈕並排），其他人不能重置或清桌。</p>' +
     '<div class="onlineBox" id="lobbyBox">' + lobbyHTML() + '</div>' +
     '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
@@ -3759,8 +3825,8 @@ function showRulesOverlay(){
     '<li>同一身分同時只能一台裝置打；另一台選同一身分會提示，可接手（原裝置改觀戰）。</li>' +
     '<li>線上牌桌是家人信任制（同四川省公開成績）：知道網址的人能選身分入座，懂程式的人看得到牌桌資料（含手牌）、也能直接改 server 資料，所以遊戲介面雖只有逸民身分有管理員重置按鈕（重置會寫入紀錄留痕），仍請不要把網址傳給陌生人；要真正防陌生人改點數，需改成登入驗證＋server 驗證的版本。</li>' +
     '<li>點數與紀錄存在 Firebase server 中控，換裝置接得上；代打、逾時、離開後電腦接手，輸贏都照算本人，防逃帳。</li>' +
-    '<li>強制離線斷開（沒託管也一樣）：出牌與吃碰槓胡／搶槓決定都限 30 秒，畫面倒數，逾時電腦代打／代決這一步，本人下一回合仍可自己打；連續逾時 3 次，或 90 秒無心跳（關掉／切走頁面），判定離線：座位轉電腦代打（輸贏照算本人），大廳與座位顯示「離線·電腦代打」，在大廳等待的人離線會移出等待名單。回來後按「接手自己打」（或上方「代打：關」）就自己打，連續逾時歸零。入座與看大廳時會先檢查所有真人座位心跳，逾 90 秒無心跳的殘留座位（舊裝置留下的）立刻標離線轉電腦、等待殘留移出名單，同身分新裝置入座直接接管舊座位，不會永久佔桌；桌主離線時其他真人會接手桌主驅動牌局；牌局打一半的殘留桌若桌主離線逾時，新入座的人可選擇接管進大廳開新局（點數保留、舊局不結算）。</li>' +
-    '<li>無真人在線＝牌局暫停：四個座位都代打／離線（按離開轉電腦代打、或 90 秒無心跳判定離線）、大廳也沒有在線等待的真人時，牌局停在目前進度，電腦不再自己打下去浪費額度，大廳與牌桌顯示「無真人在線，牌局暫停」，不再假裝進行中；桌主離線、無人驅動時也一樣。代打但人還在線（心跳正常）照常連續代打。真人回來入座可選「入座繼續這一局」（接手座位當桌主，其他座位電腦補）或「進大廳開新局」（舊局不結算）。</li>' +
+    '<li>強制離線斷開（沒託管也一樣）：出牌與吃碰槓胡／搶槓決定都限 30 秒，畫面倒數，逾時電腦代打／代決這一步，本人下一回合仍可自己打；連續逾時 3 次，或 90 秒無心跳（關掉／切走頁面），判定離線：座位轉電腦代打（輸贏照算本人），大廳與座位顯示「離線·電腦代打」，在大廳等待的人離線會移出等待名單。回來後按「接手自己打」（或上方「代打：關」）就自己打，連續逾時歸零。入座與看大廳時會先檢查所有真人座位心跳，逾 90 秒無心跳的殘留座位（舊裝置留下的）立刻標離線轉電腦、等待殘留移出名單，同身分新裝置入座直接接管舊座位，不會永久佔桌；桌主離線時其他真人會接手桌主驅動牌局；牌局打一半但無真人坐在桌上（含殘留舊局）時，電腦自動快速代打完當前一局結算回大廳，不打完整將、不用手動清桌。</li>' +
+    '<li>無真人坐在桌上＝電腦快速打完：四個座位都代打／離線／電腦（按離開轉電腦代打、或 90 秒無心跳判定離線）時，還連著的裝置（觀戰／大廳等待／最後離開的人／剛入座或看大廳的人）會自動接手，極快把這一局打完並結算（過程中不逐歩同步寫入，結算才寫入，省額度），然後回大廳等待、不開新局，也不用手動清桌；殘留舊局同樣自動處理。代打但人還在線坐在桌上（心跳正常）照常連續代打；單機練習維持慢慢代打／觀戰。若所有裝置都關掉，沒有裝置能跑程式，下一位打開頁面看大廳／入座／觀戰的人一連上就會自動快速打完回大廳。真人回大廳入座按開始才開新局。</li>' +
     '<li>管理員強制清舊桌（只有逸民）：首頁選逸民後頭像正下方的管理員區（兩顆紅色按鈕並排）或線上牌桌狀態面板，按下去二次確認，不管心跳、牌局進行中或等待名單，一律清除牌桌殘留狀態（座位／等待／進行中局不結算／桌主／心跳殘留），回到空大廳，不保留任何殘留；各人點數與過去紀錄保留，清桌本身寫一筆紀錄留痕。</li>' +
     '<li>省 Firebase 額度：只同步單一牌桌文件，等別人時每 2.5 秒讀 1 筆，自己回合與頁面隱藏時完全停輪詢；大廳每 3 秒讀 1 筆、隱藏停；每步動作合併寫入同一文件，結算才寫紀錄。心跳每 30 秒只合併寫一筆時間戳（有出牌寫入就跳過、不額外讀），桌主只在有人疑似離線時才查他的心跳。預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；免費額度每天讀 50,000／寫 20,000，家人玩綽綽有餘。上方「線上」可看本次實際讀寫筆數。</li></ul>' +
     '<h3>操作</h3><ul>' +
@@ -3790,6 +3856,7 @@ function isMidHand(){
                  G.phase === 'claim');
 }
 function updateModeButtons(){
+  if (typeof document === 'undefined') return;
   const autoBtn = document.getElementById('autoBtn');
   if (autoBtn){
     autoBtn.textContent = '代打：' + (settings.auto ? '開' : '關');
@@ -3934,7 +4001,8 @@ function goHome(summary){
   if (scheduler.timer){ clearTimeout(scheduler.timer); scheduler.timer = null; }
   scheduler.current = null;
   scheduler.paused = false;
-  const pauseBtn = document.getElementById('pauseBtn');
+  const pauseBtn = typeof document !== 'undefined' &&
+    document.getElementById('pauseBtn');
   if (pauseBtn) pauseBtn.textContent = '暫停';
   settings.auto = false;
   settings.spectate = false;
@@ -3981,6 +4049,11 @@ function resolvePendingByAI(){
   }
 }
 function setAuto(on){
+  if (online.fastFinish){
+    setMessage(ONLINE_FAST_FINISH_MSG);
+    render();
+    return;
+  }
   settings.auto = on;
   if (online.active && !online.spectator && !online.pending && !online.kicked){
     const hs = G.seats.findIndex(x => x.player.controller === 'human');
@@ -4022,6 +4095,11 @@ function setAuto(on){
   }
 }
 function setSpectate(on){
+  if (online.fastFinish){
+    setMessage(ONLINE_FAST_FINISH_MSG);
+    render();
+    return;
+  }
   if (online.active){
     // 線上觀戰不攤牌：自己的座位改電腦代打（錢照算），或用首頁「觀戰線上牌桌」
     if (online.spectator){ setMessage('已在線上觀戰'); render(); return; }
@@ -4067,8 +4145,9 @@ function setSpectate(on){
      寫入就跳過；只在有人疑似離線時查 presence（省讀取）。
      入座／看大廳先掃所有真人座位心跳，逾 90 秒標離線轉電腦或
      釋放等待座位，同身分新 client 直接接管殘留座位；判定不只
-     桌主做，桌主本身殘留也清得掉。殘留桌（打一半＋桌主離線
-     逾時）新人可接管進大廳開新局。
+     桌主做，桌主本身殘留也清得掉。無真人坐在桌上（含殘留舊局）
+     時自動快速代打完當前一局結算回大廳：接手寫 1 筆、過程中
+     不逐歩同步、結算寫紀錄／點數與回大廳狀態，不打完整將。
    - 桌主 client 驅動電腦座位與離線真人座位；真人隨到隨打：
      1 人開桌 3 電腦補、2–3 人空位電腦補、4 人全真人，不用等滿。
      打到一半入座者下一局換真人取代電腦，不中斷當前局。
@@ -4237,6 +4316,7 @@ function onlineSnapshot(){
     lastResult: G.lastResult, lastEvent: G.lastEvent,
     diceRolls: G.diceRolls, diceId: G.diceId || 0,
     turnStartedAt: G.turnStartedAt || 0, recordCount: G.recordCount || 0,
+    fastFinishBy: G.fastFinishBy || null, fastFinishAt: G.fastFinishAt || 0,
     seats: G.seats.map(s => ({
       faceIndex: s.player.faceIndex, name: s.player.name,
       kind: s.player.controller === 'ai' ? 'ai' : 'human',
@@ -4384,6 +4464,8 @@ function sanitizeSnapshot(snap){
       score:sanInt(j.score, -1000000, 1000000, 10000),
       at:sanInt(j.at, 0, 4102444800000, 0) }));
   snap.freshMatchPending = !!snap.freshMatchPending;
+  snap.fastFinishBy = sanStr(snap.fastFinishBy, 64) || null;
+  snap.fastFinishAt = sanInt(snap.fastFinishAt, 0, 4102444800000, 0);
   // 等待名單清理：已在桌上的真人不列等待（自己常看到自己在大廳
   // 等待的殘留紀錄就是這樣來的）；同一身分只留一筆，跨兩份名單
   // 也只留一筆（pending 優先）。電腦代打座位（substituteFace）
@@ -4583,6 +4665,8 @@ function adoptSnapshot(parsed){
   ng.diceRolls = snap.diceRolls || null; ng.diceId = snap.diceId || 0;
   ng.turnStartedAt = snap.turnStartedAt || 0;
   ng.recordCount = snap.recordCount || 0;
+  ng.fastFinishBy = snap.fastFinishBy || null;
+  ng.fastFinishAt = snap.fastFinishAt || 0;
   ng.seats = snap.seats.map((ss, i) => ({
     player: players[i], hand: ss.hand || [], melds: ss.melds || [],
     flowers: ss.flowers || [], discards: ss.discards || [],
@@ -4591,7 +4675,9 @@ function adoptSnapshot(parsed){
     hasDrawn: !!ss.hasDrawn,
   }));
   G = ng;
-  if (onlineTablePaused()) ng.message = ONLINE_PAUSED_MSG;
+  if (ng.phase !== 'idle' && !ng.seats.some(x =>
+        x.player.controller !== 'ai' && !x.player.offline))
+    ng.message = ONLINE_FAST_FINISH_MSG;
   // 身分狀態判定
   const mySeat = players.findIndex(p => p.controller === 'human');
   const myPending = (G.pendingJoins || []).find(j =>
@@ -4600,7 +4686,8 @@ function adoptSnapshot(parsed){
     j.clientId === online.clientId);
   if (mySeat >= 0){
     online.viewSeat = mySeat; online.pending = false;
-    if (players[mySeat].offline &&
+    if (players[mySeat].offline && !onlineFastFinishByOther() &&
+        !(online.fastFinishOpts && online.fastFinishOpts.restoreHome) &&
         typeof document !== 'undefined' && !document.hidden){
       // 本人回來了（頁面可見）：清離線標記；代打維持，按接手才自己打
       players[mySeat].offline = false;
@@ -4612,7 +4699,8 @@ function adoptSnapshot(parsed){
     online.wasSeated = true;
     if (!!players[mySeat].auto !== settings.auto){
       settings.auto = !!players[mySeat].auto;
-      const b = document.getElementById('autoBtn');
+      const b = typeof document !== 'undefined' &&
+        document.getElementById('autoBtn');
       if (b){ b.textContent = '代打：' + (settings.auto ? '開' : '關');
               b.setAttribute('aria-pressed', String(settings.auto)); }
     }
@@ -4642,8 +4730,10 @@ function adoptSnapshot(parsed){
   online.lastHash = onlineSnapshotHash(onlineSnapshot());
   online.baseMark = onlineBaseMark();
   // 設定欄位同步（桌主定的底/台）
-  const bi = document.getElementById('baseInput');
-  const ti = document.getElementById('taiInput');
+  const bi = typeof document !== 'undefined' &&
+    document.getElementById('baseInput');
+  const ti = typeof document !== 'undefined' &&
+    document.getElementById('taiInput');
   if (bi && document.activeElement !== bi) bi.value = settings.base;
   if (ti && document.activeElement !== ti) ti.value = settings.perTai;
   updateModeButtons();
@@ -4653,7 +4743,8 @@ function adoptSnapshot(parsed){
     online.lastEventId = ev.id;
     if (ev.actor !== online.clientId){
       if (ev.kind === 'announce'){
-        const banner = document.getElementById('banner');
+        const banner = typeof document !== 'undefined' &&
+          document.getElementById('banner');
         if (banner){
           banner.innerHTML = '<span>' + escHTML(ev.word) + '</span>';
           setTimeout(() => { banner.innerHTML = ''; }, 980);
@@ -4673,31 +4764,56 @@ function adoptSnapshot(parsed){
     showOverlay('<h2>你曾離線，已移出大廳等待</h2>' +
       '<p>等待期間 90 秒無心跳，系統把你移出大廳等待名單，' +
       '避免殘留擋住座位。點數與紀錄都在 server，重新入座即可：' +
-      '牌局進行中可選下一局加入或等全新局，殘留舊局可接管開新局。</p>' +
+      '牌局進行中可選下一局加入或等全新局；無真人坐在桌上的舊局會自動快速打完回大廳，不用手動清桌。</p>' +
       '<button class="bigbtn" data-ov="online-join">重新入座</button>' +
       '<button class="ghostbtn" data-ov="online-spectate">先觀戰</button>' +
       '<button class="ghostbtn" data-ov="online-cancel">回首頁</button>');
   }
 }
 function onlineAfterAdopt(){
-  const ov = document.getElementById('overlay');
+  const ov = typeof document !== 'undefined' &&
+    document.getElementById('overlay');
   const ovText = ov && ov.classList.contains('show') ? ov.textContent : '';
   const reading = ovText.includes('使用紀錄') || ovText.includes('規則／台數') ||
                   ovText.includes('離開牌局') || ovText.includes('線上牌桌狀態') ||
                   ovText.includes('開全新局') || ovText.includes('離開線上牌桌');
   if (G.phase === 'idle'){
+    if (online.joinAfterLobby){
+      // 別人快速打完回大廳了：自動入座，不用再按一次
+      online.joinAfterLobby = false;
+      onlineJoin(false);
+      return;
+    }
     // 大廳等待中：有人入座／離開就刷新座位名單；讀規則等畫面不打擾
     if (!reading) showOnlineWaitingOverlay();
     return;
   }
   if (ui.onlineOverlayKind === 'waiting') ui.onlineOverlayKind = null;
-  if (onlineTablePaused() && G.phase !== 'over'){
-    // 無真人在線：不驅動電腦、不假裝進行中；結算畫面（over）照常顯示
+  if (onlineNeedsFastFinish()){
+    // 無真人坐在桌上：自動快速代打完當前一局，結算回大廳，
+    // 不打完整將、不開下一局。別人在快速代打就等他打完回大廳。
     cancelAutoNext();
     clearHumanTimer();
-    if (!reading && ui.onlineOverlayKind !== 'panel') hideOverlay();
-    render();
+    if (onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      scheduleOnlinePoll(1500);
+    } else {
+      const pendingOpts = online.fastFinishOpts || {};
+      online.fastFinishOpts = null;
+      maybeStartOnlineFastFinish(Object.assign({}, pendingOpts, {
+        quiet: pendingOpts.quiet || reading ||
+          ui.onlineOverlayKind === 'panel',
+        joinAfter: pendingOpts.joinAfter || online.joinAfterLobby,
+      }));
+      online.joinAfterLobby = false;
+    }
     return;
+  }
+  if (G.fastFinishBy && !online.fastFinish){
+    // 快速代打驅動者消失、但真人已回座：清掉標記，照常繼續這一局
+    G.fastFinishBy = null; G.fastFinishAt = 0;
+    onlineSyncSoon();
   }
   if (G.phase === 'dice' && G.diceRolls){
     if (online.shownDiceId !== G.diceId && !reading){
@@ -4709,7 +4825,7 @@ function onlineAfterAdopt(){
       });
       showDiceOverlay(rolls, () => {
         if (!online.isHost) return;
-        // 暫停後由新真人入座接手、座位身分已換：舊骰對不上就重新擲骰
+        // 座位身分已換：舊骰對不上就重新擲骰
         const rollFaces = G.diceRolls.map(r => r.faceIndex).sort().join(',');
         const seatFaces = G.seats.map(x => x.player.faceIndex).sort().join(',');
         if (rollFaces !== seatFaces){
@@ -4770,13 +4886,14 @@ function onlineAfterAdopt(){
 /* ---------- 同步寫入（合併、去重、前置條件防衝突） ---------- */
 function onlineCanWrite(){
   return online.active && !online.kicked &&
-    (online.leavingWrite ||
+    (online.leavingWrite || online.fastFinishWrite ||
     (online.isHost || G.seats.some(s => s.player.controller === 'human') ||
      online.pending ||
      (G.pendingJoins || []).concat(G.waiting || [])
        .some(j => j.clientId === online.clientId)));
 }
 function onlineSyncSoon(){
+  if (online.fastFinish) return;   // 快速代打不逐歩同步，結算才寫
   if (online.creating || !onlineCanWrite()) return;
   // 省寫入：發牌中、補牌前、電腦剛摸牌這些中間狀態不單獨寫，
   // 合併進下一個出牌/結算寫入（斷線時由桌主依前一狀態重跑，牌牆在快照裡）
@@ -4790,6 +4907,8 @@ function onlineSyncSoon(){
   }, 250);
 }
 async function onlineWriteNow(force){
+  if (online.fastFinish && !online.fastFinish.claiming &&
+      !online.fastFinish.finishingWrite) return false;
   if (!onlineCanWrite()) return false;
   if (online.writeInFlight){ online.dirtyAgain = true; return false; }
   const snap = onlineSnapshot();
@@ -4817,9 +4936,26 @@ async function onlineWriteNow(force){
       // 有人同時寫入（多半是入座/等待）：重讀後判斷
       try {
         const fresh = parseTableDoc(await fsGetDoc(FS_TABLE));
-        if (fresh && online.residualTakeover){
-          adoptSnapshot(fresh);
-          return false;
+        if (fresh && online.fastFinish &&
+            online.fastFinish.finishingWrite){
+          // 結算已寫入、正在回大廳：有人同時入座／回來只合併名單
+          // 再寫大廳，不採用打一半的舊狀態，避免同一局被重打重結算
+          const fsnap = fresh.snap;
+          G.pendingJoins = unionJoins(fsnap.pendingJoins, G.pendingJoins);
+          G.waiting = unionJoins(fsnap.waiting, G.waiting);
+          for (const ss of fsnap.seats){
+            if (ss.kind === 'human' && !ss.offline &&
+                !G.seats.some(x => x.player.clientId === ss.clientId) &&
+                !(G.pendingJoins || []).concat(G.waiting || [])
+                  .some(j => j.clientId === ss.clientId))
+              G.waiting.push({ face:ss.faceIndex, clientId:ss.clientId,
+                score:ss.score, choice:'join', at:Date.now() });
+          }
+          online.seq = fresh.seq;
+          online.updateTime = fresh.updateTime;
+          online.lastHash = null;
+          online.writeInFlight = false;
+          return onlineWriteNow(true);
         }
         if (fresh){
           const fsnap = fresh.snap;
@@ -4859,11 +4995,250 @@ async function onlineWriteNow(force){
     online.writeInFlight = false;
     if (online.dirtyAgain){
       online.dirtyAgain = false;
-      onlineSyncSoon();
+      if (!online.fastFinish) onlineSyncSoon();
     }
+    if (!online.fastFinish) scheduleOnlinePoll();
+  }
+}
+
+/* ---------- 無真人座位：自動快速打完當前一局回大廳 ----------
+   只打完當前一局，不打完整將、不開下一局。接手時寫一次牌桌
+   （標記 fastFinishBy，其他裝置看到就等回大廳、不重複驅動），
+   過程中極快在本機打、不逐歩同步寫入，結算時才寫結算與
+   回大廳狀態，省 Firebase 額度。驅動者中途消失超過 60 秒，
+   下一個連上的裝置可重新接手從接手前狀態打完。 */
+function restoreFastFinishSettings(ff){
+  settings.speed = ff.saved.speed;
+  settings.sound = ff.saved.sound;
+  settings.voice = ff.saved.voice;
+}
+async function maybeStartOnlineFastFinish(opts){
+  opts = opts || {};
+  if (!online.active || !G || online.kicked) return false;
+  if (typeof document !== 'undefined' && document.hidden) return false;
+  if (online.fastFinish){
+    if (opts.after) online.fastFinish.afterCallbacks.push(opts.after);
+    if (opts.joinAfter) online.fastFinish.joinAfter = true;
+    return true;
+  }
+  if (!onlineNeedsFastFinish()) return false;
+  if (!opts.joinAfter && online.joinAfterLobby) opts.joinAfter = true;
+  if (onlineFastFinishByOther()){
+    // 別人正在快速代打：等他打完回大廳，不重複驅動／結算
+    setMessage(ONLINE_FAST_FINISH_MSG);
+    render();
+    scheduleOnlinePoll(1500);
+    if (opts.joinAfter) online.joinAfterLobby = true;
+    else if (opts.after) opts.after({ other:true });
+    return false;
+  }
+  const ff = {
+    claimed:false, claiming:false, finishing:false, finishingWrite:false,
+    joinAfter:!!opts.joinAfter, restoreHome:opts.restoreHome || null,
+    quiet:!!opts.quiet, attempt:opts.attempt || 0,
+    afterCallbacks: opts.after ? [opts.after] : [],
+    saved:{ speed:settings.speed, sound:settings.sound,
+            voice:settings.voice },
+    watchdog:null,
+  };
+  online.fastFinish = ff;
+  online.joinAfterLobby = false;
+  // 極快、靜音打完這一局；單機練習的速度／音效設定不動（離開時還原）
+  settings.speed = 0;
+  settings.sound = false;
+  settings.voice = false;
+  stopVoice();
+  scheduler.queue.length = 0;
+  if (scheduler.timer){ clearTimeout(scheduler.timer); scheduler.timer = null; }
+  scheduler.current = null; scheduler.paused = false;
+  clearHumanTimer(); cancelAutoNext(); cancelDiceAuto(); cancelDiceRoller();
+  ui.pending = null; ui.selected = null;
+  stopOnlinePoll(); stopLobbyWaitPoll();
+  if (online.writeTimer){ clearTimeout(online.writeTimer); online.writeTimer = null; }
+  online.hostClientId = online.clientId;
+  online.isHost = true;
+  G.fastFinishBy = online.clientId;
+  G.fastFinishAt = Date.now();
+  G.freshMatchPending = false;
+  G.seats.forEach((seat, i) => {
+    if (seat.player.controller !== 'ai'){
+      seat.player.auto = true;
+      G.substitute[i] = true;
+    } else if (seat.player.substituteFace) G.substitute[i] = true;
+  });
+  setMessage(ONLINE_FAST_FINISH_MSG);
+  render();
+  if (!ff.quiet)
+    showOverlay('<h2>無真人在線</h2>' +
+      '<p>電腦<b>快速代打完當前一局</b>並結算中，打完自動回大廳等待，' +
+      '不開新局、不用手動清桌，請稍等幾秒。</p>');
+  ff.claiming = true;
+  online.fastFinishWrite = true;
+  const ok = await onlineWriteNow(true);   // 接手只寫這一次
+  ff.claiming = false;
+  online.fastFinishWrite = false;
+  if (online.fastFinish !== ff) return false;   // 已被離開／清桌接管
+  if (!ok){
+    // 接手寫入衝突／失敗：還原設定；狀態仍無真人座位就自動再試一次，
+    // 別人在打就等他回大廳，不重複結算
+    online.fastFinish = null;
+    restoreFastFinishSettings(ff);
+    if (G && G.fastFinishBy === online.clientId){
+      G.fastFinishBy = null; G.fastFinishAt = 0;
+    }
+    if (ff.attempt < 1 && online.active && onlineNeedsFastFinish() &&
+        !onlineFastFinishByOther() &&
+        !(typeof document !== 'undefined' && document.hidden)){
+      setTimeout(() => maybeStartOnlineFastFinish({
+        after: ff.afterCallbacks.length
+          ? summary => ff.afterCallbacks.forEach(cb => cb(summary)) : null,
+        joinAfter: ff.joinAfter, restoreHome: ff.restoreHome,
+        quiet: ff.quiet, attempt: ff.attempt + 1,
+      }), 900);
+      return false;
+    }
+    if (ff.restoreHome) restoreHomeAfterFastFinish(ff, { aborted:true });
+    else if (ff.joinAfter && online.active && G &&
+             (G.phase === 'idle' || onlineHasSeatedLiveHuman()))
+      onlineJoin(false);
+    else {
+      if (online.active && G && G.phase !== 'idle'){
+        setMessage('無真人在線，電腦快速代打接手失敗，稍後自動再試');
+        render();
+        scheduleOnlinePoll(2500);
+      }
+      ff.afterCallbacks.forEach(cb => cb({ aborted:true }));
+    }
+    return false;
+  }
+  ff.claimed = true;
+  ff.watchdog = setTimeout(() => {
+    // 卡住（例如頁面被系統凍結後回來）就再踢一次，不讓舊局殘留
+    if (online.fastFinish === ff && !ff.finishing &&
+        !(typeof document !== 'undefined' && document.hidden))
+      kickOnlineFastFinish(ff);
+  }, 20000);
+  kickOnlineFastFinish(ff);
+  return true;
+}
+function kickOnlineFastFinish(ff){
+  if (!online.fastFinish || online.fastFinish !== ff || ff.finishing) return;
+  if (!G || G.phase === 'idle'){ finishOnlineFastFinish(null, null); return; }
+  if (G.phase === 'over' || G.phase === 'dice'){
+    // 已結算／還沒開打：不重複結算、不開新局，直接回大廳
+    finishOnlineFastFinish(G.lastResult ? G.lastResult.entry : null, null);
+    return;
+  }
+  if (G.fastFinishPendingClaim){
+    const pc = G.fastFinishPendingClaim;
+    G.fastFinishPendingClaim = null;
+    executeClaim(pc.discarder, pc.tile, pc.claim);
+    return;
+  }
+  if (G.phase === 'deal'){
+    for (let i = 0; i < 4; i++){
+      const seat = (G.dealerSeat + i) % 4;
+      if (replaceFlowersInHand(seat)) return;
+    }
+    G.turn = G.dealerSeat;
+    const dealer = G.seats[G.dealerSeat];
+    dealer.drawn = dealer.hand[dealer.hand.length - 1];
+    beginDiscardPhase(G.dealerSeat,
+      { canTsumo:true, tenhou:true, forbidden:[] });
+    return;
+  }
+  if (G.phase === 'claim' && G.onlineClaim){
+    const c = G.onlineClaim;
+    for (const seat of c.needed)
+      if (!c.responses[seat]) fillClaimResponseAI(seat);
+    finalizeOnlineClaim(false);
+    return;
+  }
+  if (G.pendingDraw){
+    const pd = G.pendingDraw;
+    drawFor(pd.seat, { replacement:pd.replacement, kongWin:pd.kongWin });
+    return;
+  }
+  if (G.phase === 'discard' && G.turnCtx){
+    aiTurnAction(G.turn);
+    return;
+  }
+  if (G.phase === 'discard' && G.lastDiscard){
+    resolveClaims(G.lastDiscard.seat, G.lastDiscard.tile);
+    return;
+  }
+  if (G.phase === 'claim' && G.lastDiscard){
+    resolveClaims(G.lastDiscard.seat, G.lastDiscard.tile);
+  }
+}
+async function finishOnlineFastFinish(entry, settlePromise){
+  const ff = online.fastFinish;
+  if (!ff || ff.finishing) return;
+  ff.finishing = true;
+  if (ff.watchdog){ clearTimeout(ff.watchdog); ff.watchdog = null; }
+  cancelAutoNext(); clearHumanTimer();
+  const summary = {
+    entry: entry || (G && G.lastResult ? G.lastResult.entry : null),
+    scores: G ? G.seats.map(s => ({ name:s.player.name,
+      score:s.player.score })) : [],
+  };
+  if (settlePromise){
+    try { await settlePromise; } catch (e) { /* 結算函數內已處理 */ }
+  }
+  // 結算後只寫一次回大廳狀態：離線／代打座位清掉，等待中的真人
+  // 入座大廳；不擲骰、不開新局，真人按開始才打
+  ff.finishingWrite = true;
+  online.fastFinishWrite = true;
+  let ok = false;
+  try {
+    ok = await onlineEnterFreshLobby({
+      autoClear:true, joinAfter:ff.joinAfter,
+      quiet:!!ff.restoreHome || ff.afterCallbacks.length > 0,
+      message:'無真人在線那一局已由電腦快速代打完並結算，' +
+        '回大廳等待：真人入座按開始才開新局',
+    });
+    if (!ok && online.active && G && G.phase === 'idle')
+      ok = await onlineWriteNow(true);
+  } finally {
+    ff.finishingWrite = false;
+    online.fastFinishWrite = false;
+  }
+  summary.wroteLobby = !!ok;
+  if (online.fastFinish === ff) online.fastFinish = null;
+  restoreFastFinishSettings(ff);
+  if (ff.restoreHome){
+    restoreHomeAfterFastFinish(ff, summary);
+    return;
+  }
+  if (ff.afterCallbacks.length){
+    ff.afterCallbacks.forEach(cb => cb(summary));
+    return;
+  }
+  if (online.active && G && G.phase === 'idle'){
+    showOnlineWaitingOverlay();
+    startHeartbeat();
     scheduleOnlinePoll();
   }
 }
+function restoreHomeAfterFastFinish(ff, summary){
+  const home = ff.restoreHome;
+  stopOnline();
+  if (home){
+    G = home.G;
+    settings.base = home.base;
+    settings.perTai = home.perTai;
+    settings.difficulty = home.difficulty;
+    settings.auto = home.auto;
+    settings.spectate = home.spectate;
+  }
+  ui.leaveSummary = summary && summary.aborted
+    ? '線上桌無真人在線，電腦快速代打接手未成功，稍後看大廳會自動再試。'
+    : '線上桌無真人在線，電腦已快速代打完當前一局並結算，牌桌已回大廳等待。';
+  render();
+  showStartOverlay();
+  if (online.lobbyLoaded) refreshLobby(true);
+}
+
 /* 等待名單清理：排除已在桌上的真人（同身分或同裝置），
    同一身分只留最新一筆，避免自己同時出現在桌上與大廳等待。 */
 function cleanJoinList(list, seatedFaces, seatedClients){
@@ -4962,8 +5337,13 @@ function stopHeartbeat(){
 /* 本人回到頁面：清離線標記（代打維持，按接手才自己打） */
 function noteReturnFromHidden(){
   if (!online.active || !G) return;
+  if (online.fastFinish){
+    // 快速代打中切回來：繼續極快打完這一局回大廳
+    kickOnlineFastFinish(online.fastFinish);
+    return;
+  }
   const hs = G.seats.findIndex(x => x.player.controller === 'human');
-  if (hs >= 0 && G.seats[hs].player.offline){
+  if (hs >= 0 && G.seats[hs].player.offline && !onlineFastFinishByOther()){
     G.seats[hs].player.offline = false;
     G.seats[hs].player.timeouts = 0;
     setMessage('你回來了：座位目前電腦代打，按「接手自己打」自己打');
@@ -4971,7 +5351,7 @@ function noteReturnFromHidden(){
     onlineWriteNow(true);
   }
   sendHeartbeat(false);
-  // 回到頁面：暫停／隱藏期間停住的驅動在這裡恢復
+  // 回到頁面：隱藏期間停住的驅動／快速代打在這裡恢復
   onlineAfterAdopt();
   scheduleAutoNext();
   scheduleDiceAuto();
@@ -4986,14 +5366,14 @@ function markSeatOffline(seat, reason){
   if (isMidHand()) G.substitute[seat] = true;
   setMessage(pl.name + ' 離線（' + reason +
     '），座位轉電腦代打，輸贏照算本人；回來可接手');
-  if (onlineTablePaused()){
-    // 最後一位在線真人也離線：牌局暫停，不再由電腦自己打下去，
-    // 也不把桌主交給離線的人假裝進行中
-    online.isHost = false;
-    setMessage(ONLINE_PAUSED_MSG);
+  if (onlineNeedsFastFinish()){
+    // 最後一位坐在桌上的真人也離線：不暫停，自動快速代打完
+    // 當前一局結算回大廳，不打完整將
     cancelAutoNext();
     clearHumanTimer();
-    render(); onlineSyncSoon();
+    setMessage(ONLINE_FAST_FINISH_MSG);
+    render();
+    maybeStartOnlineFastFinish();
     return;
   }
   const c = G.onlineClaim;
@@ -5093,7 +5473,7 @@ function applyPresence(face, clientId, ts){
       pl.timeouts = 0;
       setMessage(pl.name + ' 回來了：座位電腦代打中，本人可接手');
       render(); onlineSyncSoon();
-      onlineAfterAdopt();   // 真人回來：暫停的牌局恢復驅動
+      onlineAfterAdopt();   // 真人回來：恢復驅動
       scheduleAutoNext();
     }
     return;
@@ -5110,7 +5490,9 @@ function applyPresence(face, clientId, ts){
       G.waiting = (G.waiting || [])
         .filter(j => !(j.face === face && j.clientId === clientId));
       setMessage(FAMILY[face].name + ' 離線（90 秒無心跳），已移出大廳等待');
-      render(); onlineSyncSoon();
+      render();
+      if (onlineNeedsFastFinish()) maybeStartOnlineFastFinish();
+      else onlineSyncSoon();
     } else if (entry.offline){
       entry.offline = false;
       render(); onlineSyncSoon();
@@ -5119,26 +5501,18 @@ function applyPresence(face, clientId, ts){
 }
 async function checkPresence(face, clientId){
   const ts = await fetchPresenceTs(face, clientId);
-  if (ts == null) return;
-  if (onlineCanWrite()){
-    // 不只桌主：還在桌上／等待的真人都能判定殘留座位離線並寫回，
-    // 桌主自己就是殘留座位時也清得掉（標離線後由真人接手桌主）
-    applyPresence(face, clientId, ts);
-  } else {
-    const hostSeat = G.seats.find(x => x.player.clientId &&
-      x.player.clientId === online.hostClientId);
-    if (hostSeat && Date.now() -
-        Math.max(ts, hostSeat.player.lastSeen || 0) > ONLINE_OFFLINE_MS)
-      onlineTakeoverHost(false);
-  }
+  if (ts == null || online.fastFinish) return;
+  // 不只桌主：桌上／等待／觀戰的裝置都能判定殘留座位離線；
+  // 判定到無真人坐在桌上時，觀戰裝置也會自動快速代打完回大廳
+  applyPresence(face, clientId, ts);
 }
 function maybeCheckPresence(ageMs){
   if (!online.active || online.kicked ||
       typeof document === 'undefined' || document.hidden ||
       Date.now() < online.quotaUntil) return;
-  // 觀戰者不能寫回 server，不做判定（看大廳／入座掃描會標示）；
-  // 桌上與等待中的真人檢查所有遠端真人座位與等待名單
-  if (!onlineCanWrite()) return;
+  // 桌上、等待與觀戰裝置都檢查遠端真人座位與等待名單（只查疑似
+  // 離線者、每身分 25 秒最多 1 讀）；無真人座位時自動快速打完
+  if (online.fastFinish) return;
   const now = Date.now();
   const targets = [];
   for (const seat of G.seats){
@@ -5188,7 +5562,7 @@ function renderLobbyWaitBadge(){
   const el = document.getElementById('lobbyWaitBadge');
   if (!el) return;
   const parts = [];
-  if (onlineTablePaused()) parts.push('無真人在線，牌局暫停');
+  if (onlineNeedsFastFinish()) parts.push('無真人在線，電腦快速代打完這一局');
   if (online.active && G && G.phase !== 'idle'){
     for (const j of visibleJoins((G.pendingJoins || []).concat(G.waiting || [])))
       if (FAMILY[j.face])
@@ -5219,15 +5593,20 @@ function stopLobbyWaitPoll(){
 }
 function scheduleLobbyWaitPoll(){
   if (online.lobbyWaitTimer) return;   // 已在跑就不重置計時
-  if (!online.active || typeof document === 'undefined' || document.hidden)
+  if (!online.active || online.fastFinish ||
+      typeof document === 'undefined' || document.hidden)
     return;
   online.lobbyWaitTimer = setTimeout(lobbyWaitPoll, 5000);
 }
 async function lobbyWaitPoll(){
   online.lobbyWaitTimer = null;
-  if (!online.active || document.hidden) return;
+  if (!online.active || online.fastFinish || document.hidden) return;
+  if (onlineNeedsFastFinish()){
+    maybeStartOnlineFastFinish();
+    return;
+  }
   try {
-    if (!onlineTablePaused() && G.phase !== 'idle' &&
+    if (G.phase !== 'idle' &&
         Date.now() >= online.quotaUntil &&
         Date.now() - online.lastTableReadAt >= 5000){
       const parsed = parseTableDoc(await fsGetDoc(FS_TABLE));
@@ -5257,11 +5636,12 @@ async function lobbyWaitPoll(){
 }
 function scheduleOnlinePoll(delay){
   stopOnlinePoll();
-  if (!online.active || typeof document === 'undefined' || document.hidden)
+  if (!online.active || online.fastFinish ||
+      typeof document === 'undefined' || document.hidden)
     return;
   if (onlineAwaitingMyInput()) return;        // 自己回合停輪詢
   const wait = delay != null ? delay
-    : onlineTablePaused() ? 15000   // 暫停中慢輪詢，真人回來 15 秒內同步
+    : onlineNeedsFastFinish() ? 1500   // 等別人快速打完回大廳
     : Date.now() < online.quotaUntil ? 30000
     : G.phase === 'over' || G.phase === 'idle' ? 5000
     : 2500;
@@ -5269,7 +5649,7 @@ function scheduleOnlinePoll(delay){
 }
 async function onlinePoll(){
   online.pollTimer = null;
-  if (!online.active || document.hidden) return;
+  if (!online.active || online.fastFinish || document.hidden) return;
   if (online.writeInFlight || online.writeTimer){ scheduleOnlinePoll(800); return; }
   try {
     const doc = await fsGetDoc(FS_TABLE);
@@ -5302,12 +5682,14 @@ function claimComplete(){
   return !!c && c.needed.every(seat => c.responses[seat]);
 }
 function onlineResumeChecks(ageMs){
-  if (!online.active || online.kicked) return;
-  if (onlineDrivingBlocked()){
-    // 無真人在線／頁面隱藏：不接手桌主、不代決、不補摸，牌局就停在這裡
-    if (onlineTablePaused()) cancelAutoNext();
+  if (!online.active || online.kicked || online.fastFinish) return;
+  if (typeof document !== 'undefined' && document.hidden) return;
+  if (onlineNeedsFastFinish()){
+    cancelAutoNext();
+    maybeStartOnlineFastFinish();
     return;
   }
+  if (onlineDrivingBlocked()) return;
   const age = ageMs || 0;
   maybeCheckPresence(age);
   if (!online.isHost && !online.spectator){
@@ -5378,11 +5760,9 @@ function onlineResumeChecks(ageMs){
 }
 async function onlineTakeoverHost(manual){
   if (!online.active || online.isHost) return;
-  if (onlineTablePaused()){
-    // 無真人在線時觀戰者不能接手桌主驅動電腦假裝進行中；
-    // 先入座（繼續這一局或開新局）才恢復
-    setMessage(ONLINE_PAUSED_MSG);
-    render();
+  if (onlineNeedsFastFinish()){
+    // 無真人坐在桌上：不接手慢慢打，自動快速打完當前一局回大廳
+    maybeStartOnlineFastFinish();
     return;
   }
   online.hostClientId = online.clientId;
@@ -5408,8 +5788,11 @@ function claimTier(opts){
 }
 function resolveClaimsOnline(discarder, tile){
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
-    render();
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   G.phase = 'claim';
@@ -5519,8 +5902,11 @@ function onlineMaybeFinalizeClaim(){
 }
 function finalizeOnlineClaim(timedOut){
   if (onlineDrivingBlocked()){
-    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
-    render();
+    if (onlineNeedsFastFinish() && !onlineFastFinishByOther()){
+      setMessage(ONLINE_FAST_FINISH_MSG);
+      render();
+      maybeStartOnlineFastFinish();
+    } else render();
     return;
   }
   const c = G.onlineClaim;
@@ -5762,6 +6148,10 @@ function setMyChoice(choice){
   }
   render();
   updateChoiceButtonsDOM(choice);
+  if (onlineNeedsFastFinish()){
+    maybeStartOnlineFastFinish();
+    return;
+  }
   onlineSyncSoon();
   if (ui.onlineOverlayKind === 'panel') showOnlinePanel(true);
 }
@@ -5820,8 +6210,9 @@ function cancelHostFreshMatch(){
 /* 進大廳組全新將：想玩新局的人優先入座
    （跳出的真人 → 等全新局的人 → 其他桌上真人 → 下一局加入的人），
    超過 4 人其餘在大廳等待；空位電腦補，桌主按開始重新擲骰 */
-function onlineEnterFreshLobby(){
-  if (!online.active || !online.isHost || !G) return;
+function onlineEnterFreshLobby(opts){
+  opts = opts || {};
+  if (!online.active || !online.isHost || !G) return Promise.resolve(false);
   const seatScore = {};
   G.seats.forEach(seat => { seatScore[seat.player.faceIndex] = seat.player.score; });
   const seated = G.seats
@@ -5839,15 +6230,35 @@ function onlineEnterFreshLobby(){
           : (typeof j.score === 'number' ? j.score : totalsForFace(j.face).score),
         choice:j.choice || 'join', offline:!!j.offline };
     });
-  const otherSeated = seated.filter(x => x.choice !== 'fresh')
+  let seatedPool = seated, entriesPool = entries;
+  if (opts.autoClear){
+    // 自動清桌回大廳：離線／代打殘留座位與等待殘留清掉，
+    // 只留還在線的真人（我自己在這裡就留我）；點數保留在座位／
+    // server，之後選同一身分回來入座接得上
+    seatedPool = seated.filter(x => !x.offline ||
+      x.clientId === online.clientId)
+      .map(x => x.clientId === online.clientId
+        ? Object.assign({}, x, { offline:false, auto:false }) : x);
+    entriesPool = entries.filter(x => !x.offline ||
+      x.clientId === online.clientId);
+    if (opts.joinAfter && ui.identity != null &&
+        !seatedPool.concat(entriesPool).some(x =>
+          x.clientId === online.clientId || x.face === ui.identity)){
+      entriesPool.unshift({ face:ui.identity, clientId:online.clientId,
+        score: typeof seatScore[ui.identity] === 'number'
+          ? seatScore[ui.identity] : totalsForFace(ui.identity).score,
+        choice:'join', offline:false });
+    }
+  }
+  const otherSeated = seatedPool.filter(x => x.choice !== 'fresh')
     .sort((a, b) => (b.clientId === online.hostClientId) -
                     (a.clientId === online.hostClientId));
   const pool = [];
   const seenFace = {}, seenClient = {};
-  for (const x of seated.filter(x => x.choice === 'fresh')
-      .concat(entries.filter(x => x.choice === 'fresh'))
+  for (const x of seatedPool.filter(x => x.choice === 'fresh')
+      .concat(entriesPool.filter(x => x.choice === 'fresh'))
       .concat(otherSeated)
-      .concat(entries.filter(x => x.choice !== 'fresh'))){
+      .concat(entriesPool.filter(x => x.choice !== 'fresh'))){
     if (seenFace[x.face] || (x.clientId && seenClient[x.clientId])) continue;
     seenFace[x.face] = true;
     if (x.clientId) seenClient[x.clientId] = true;
@@ -5882,10 +6293,11 @@ function onlineEnterFreshLobby(){
   G.waiting = overflow.map(x => ({ face:x.face, clientId:x.clientId,
     score:x.score, choice:x.choice === 'fresh' ? 'fresh' : 'join',
     offline:!!x.offline, at:Date.now() }));
-  G.message = '全新局大廳：等桌主按開始打牌，重新擲骰';
+  G.message = opts.message || '全新局大廳：等桌主按開始打牌，重新擲骰';
   online.hostClientId = chosen.some(x => x.clientId === oldHost) ? oldHost
     : chosen.length ? chosen[0].clientId
-    : overflow.length ? overflow[0].clientId : null;
+    : overflow.length ? overflow[0].clientId
+    : opts.autoClear ? oldHost : null;
   online.isHost = !!online.hostClientId &&
     online.hostClientId === online.clientId;
   const myIdx = chosen.findIndex(x => x.clientId === online.clientId);
@@ -5897,9 +6309,10 @@ function onlineEnterFreshLobby(){
   }
   ui.pending = null; ui.selected = null; ui.onlineOverlayKind = null;
   render();
-  showOnlineWaitingOverlay();
-  onlineWriteNow(true);
-  scheduleOnlinePoll();
+  if (!opts.quiet) showOnlineWaitingOverlay();
+  const written = onlineWriteNow(true);
+  if (!online.fastFinish) scheduleOnlinePoll();
+  return written;
 }
 
 /* ---------- 入座／大廳 ---------- */
@@ -5938,10 +6351,10 @@ function makeOnlinePlayer(face, kind, clientId){
 /* 線上桌組成標籤：只有自己一位真人時明講「你＋3電腦（等真人加入）」，
    避免線上桌看起來像單機練習 */
 function onlineCompositionLabel(){
-  if (!onlineHasLiveHuman())
+  if (!onlineHasSeatedLiveHuman())
     return G.phase === 'idle'
       ? '線上桌：無真人在線（空大廳，等真人入座）'
-      : '線上桌：無真人在線，牌局暫停（真人入座後繼續或開新局）';
+      : '線上桌：無真人坐在桌上，電腦快速代打完當前一局回大廳';
   const humans = G.seats.filter(s => s.player.controller !== 'ai' &&
     !s.player.offline).length;
   const ais = 4 - humans;
@@ -6040,110 +6453,6 @@ function showOnlineJoinChoiceOverlay(snap){
     '<button class="bigbtn" data-ov="online-join-fresh">等全新局（新一將）</button>' +
     '<button class="ghostbtn" data-ov="online-cancel">取消，回首頁</button>');
 }
-/* 無真人在線、牌局暫停：回來的人二選一——入座接手繼續這一局
-   （取代一個電腦／離線座位、當桌主驅動其他座位），或接管進
-   大廳開新局（舊局不結算）。不再讓人選「下一局加入」卻沒人
-   把這一局打完、永遠等不到下一局。 */
-function showPausedTableOverlay(snap){
-  const wind = WINDS[snap.roundWind || 0] + '風' + WINDS[snap.dealerSeat || 0];
-  const seats = snap.seats.map(ss =>
-    escHTML(ss.name) + '（' + (ss.kind === 'ai'
-      ? (ss.substituteFace ? '電腦代打' : '電腦')
-      : '真人·離線·電腦代打') + '）').join('、');
-  showOverlay('<h2>無真人在線，牌局暫停</h2>' +
-    '<p>這桌停在 <b>' + wind +
-    (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') +
-    '</b>，四個座位都代打／離線（' + seats +
-    '），沒有真人在線，電腦已停止自己打下去，不再假裝進行中。</p>' +
-    '<p><b>入座繼續這一局</b>：你接手一個座位並當桌主，其他座位電腦補／代打，' +
-    '牌局從暫停處繼續，輸贏照算各人。</p>' +
-    '<p><b>進大廳開新局</b>：舊局不結算，清空座位與等待名單，重新組局擲骰；' +
-    '各人點數與紀錄保留。</p>' +
-    '<button class="bigbtn" data-ov="online-join-resume">入座繼續這一局</button>' +
-    '<button class="bigbtn" data-ov="online-residual-takeover">進大廳開新局（舊局不結算）</button>' +
-    '<button class="ghostbtn" data-ov="online-cancel">取消，回首頁</button>');
-}
-/* 殘留桌：牌局打一半但桌主已離線逾時、牌桌文件也久沒更新，
-   新人不用被舊局擋住，可接管殘留桌進大廳開新局（點數保留、
-   未打完的舊局不結算、等待殘留清除）。 */
-function showResidualTableOverlay(snap, ageSec){
-  const wind = WINDS[snap.roundWind || 0] + '風' + WINDS[snap.dealerSeat || 0];
-  const humans = snap.seats.filter(ss => ss.kind !== 'ai')
-    .map(ss => escHTML(ss.name) + (ss.offline ? '（離線）' : ''));
-  showOverlay('<h2>這桌是殘留的舊局</h2>' +
-    '<p>牌桌停在 <b>' + wind + (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') +
-    '</b>，已 <b>' + ageSec + ' 秒</b>沒更新，桌主也無心跳判定離線' +
-    (humans.length ? '（桌上真人：' + humans.join('、') + '）' : '') +
-    '。你可以接管這桌：進大廳重新組局，你當桌主，空位電腦補，' +
-    '按開始重新擲骰；各人點數保留，未打完的舊局不結算。</p>' +
-    '<button class="bigbtn" data-ov="online-residual-takeover">' +
-    '接管殘留桌，進大廳開新局</button>' +
-    '<button class="ghostbtn" data-ov="online-join-next">不要接管，下一局加入舊局</button>' +
-    '<button class="ghostbtn" data-ov="online-join-fresh">不要接管，等全新局</button>' +
-    '<button class="ghostbtn" data-ov="online-cancel">取消，回首頁</button>');
-}
-async function onlineTakeoverResidualTable(){
-  ensureClientId();
-  if (ui.identity == null) return;
-  showOverlay('<h2>接管殘留桌…</h2><p class="small">確認舊局真的沒人在打</p>');
-  try {
-    const doc = await fsGetDoc(FS_TABLE);
-    await fetchPlayersTotals();
-    const parsed = parseTableDoc(doc);
-    if (!parsed) throw new Error('牌桌資料格式不正確');
-    const snap = parsed.snap;
-    const age = Date.now() - (parsed.updatedAt || 0);
-    if (snap.phase === 'idle' ||
-        (age <= ONLINE_OFFLINE_MS && !snapshotTablePaused(snap))){
-      // 有人回來了／已進大廳：照正常入座流程，不接管。
-      // 無真人在線的暫停桌不受時間限制：隨時可進大廳開新局
-      onlineJoin(false);
-      return;
-    }
-    const face = ui.identity;
-    const mySnapSeat = snap.seats.find(ss => ss.faceIndex === face);
-    const aiFaces = snap.seats.filter(ss => ss.faceIndex !== face)
-      .slice(0, 3);
-    const players = [makeOnlinePlayer(face, 'human', online.clientId)]
-      .concat(aiFaces.map(ss => {
-        const pl = makeOnlinePlayer(ss.faceIndex, 'ai', null);
-        pl.score = ss.score;
-        return pl;
-      }));
-    if (mySnapSeat) players[0].score = mySnapSeat.score;
-    online.active = true; online.spectator = false; online.pending = false;
-    online.kicked = false; online.spectatorIntent = false;
-    online.wasSeated = true;
-    online.hostClientId = online.clientId; online.isHost = true;
-    online.seq = parsed.seq; online.updateTime = parsed.updateTime;
-    online.lastHash = null; online.baseMark = null;
-    online.shownResultSerial = null; online.shownDiceId = null;
-    settings.spectate = false; settings.auto = false;
-    G = newGameState(players);   // phase='idle'：接管後先進大廳
-    G.recordCount = snap.recordCount || 0;
-    G.pendingJoins = []; G.waiting = [];   // 清除等待殘留
-    G.message = '已接管殘留桌：進大廳重新組局，按開始打牌重新擲骰';
-    online.viewSeat = 0;
-    online.residualTakeover = true;
-    const ok = await onlineWriteNow(true);
-    online.residualTakeover = false;
-    if (!ok){
-      // 寫入衝突代表有人剛更新牌桌：照正常流程重新入座
-      online.active = false;
-      onlineJoin(false);
-      return;
-    }
-    updateModeButtons();
-    render();
-    showOnlineWaitingOverlay();
-    startHeartbeat();
-    scheduleOnlinePoll();
-  } catch (e) {
-    online.active = false;
-    showOverlay('<h2>線上牌桌</h2>' + onlineErrorHTML(e) +
-      '<button class="bigbtn" data-ov="online-cancel">回首頁</button>');
-  }
-}
 async function onlineJoin(spectate, takeover, joinChoice){
   ensureClientId();
   if (!spectate && ui.identity == null) return;
@@ -6225,10 +6534,21 @@ async function onlineJoin(spectate, takeover, joinChoice){
         }
       }
     }
-    // 無真人在線、牌局暫停：先選繼續這一局或進大廳開新局
-    if (!spectate && !takeover && !joinChoice && snapshotTablePaused(snap)){
-      online.active = false;
-      showPausedTableOverlay(snap);
+    // 無真人坐在桌上（殘留舊局也一樣）：不選繼續／清桌，
+    // 自動快速代打完當前一局結算回大廳，我在大廳入座等開始；
+    // 別人正在快速代打就等他打完回大廳再自動入座
+    if (snapshotNeedsFastFinish(snap) &&
+        !(snap.seats.some(ss => ss.kind === 'human' &&
+            ss.clientId === online.clientId && !ss.offline))){
+      online.active = true; online.kicked = false;
+      online.shownResultSerial = null; online.shownDiceId = null;
+      settings.spectate = false;
+      online.fastFinishOpts = { joinAfter: !spectate };
+      adoptSnapshot(parsed);
+      updateModeButtons();
+      render();
+      startHeartbeat();
+      if (!online.fastFinish) scheduleOnlinePoll(1500);
       return;
     }
     // 牌局打一半：先讓加入的人選「下一局加入目前將」或「等全新局」
@@ -6241,28 +6561,6 @@ async function onlineJoin(spectate, takeover, joinChoice){
           .some(j => j.clientId === online.clientId);
       if (!involved){
         online.active = false;
-        const age = Date.now() - (parsed.updatedAt || Date.now());
-        if (age > ONLINE_OFFLINE_MS){
-          // 殘留桌檢查：桌主心跳也消失才提供接管（多讀 1 筆 presence）
-          const hostSeat = snap.seats.find(ss => ss.clientId &&
-            ss.clientId === snap.hostClientId);
-          let hostStale = !hostSeat;
-          if (hostSeat){
-            try {
-              const pdoc = await fsGetDoc(
-                FS_TABLE + '/presence/' + hostSeat.faceIndex);
-              const ts = pdoc && pdoc.clientId === hostSeat.clientId
-                ? (Date.parse(pdoc._updateTime) ||
-                   (typeof pdoc.ts === 'number' ? pdoc.ts : 0)) : 0;
-              hostStale = Date.now() -
-                Math.max(ts, hostSeat.lastSeen || 0) > ONLINE_OFFLINE_MS;
-            } catch (e) { hostStale = age > ONLINE_OFFLINE_MS * 2; }
-          }
-          if (hostStale){
-            showResidualTableOverlay(snap, Math.round(age / 1000));
-            return;
-          }
-        }
         showOnlineJoinChoiceOverlay(snap);
         return;
       }
@@ -6303,38 +6601,7 @@ async function onlineJoin(spectate, takeover, joinChoice){
             Date.now() + 15000);
         setMessage('已接手「' + pl.name + '」的座位，繼續打');
       }
-      if (mySeat < 0 && joinChoice === 'resume'){
-        // 暫停桌入座接手：取代自己的電腦／離線座位（沒有就任一
-        // 電腦／離線座位），當桌主驅動，牌局從暫停處繼續
-        let seatIdx = faceSeatIdx >= 0 &&
-          (G.seats[faceSeatIdx].player.controller === 'ai' ||
-           G.seats[faceSeatIdx].player.offline) ? faceSeatIdx : -1;
-        if (seatIdx < 0)
-          seatIdx = G.seats.findIndex(x =>
-            x.player.controller === 'ai' || x.player.offline);
-        if (seatIdx >= 0){
-          G.seats[seatIdx].player =
-            makeOnlinePlayer(face, 'human', online.clientId);
-          G.pendingJoins = (G.pendingJoins || [])
-            .filter(j => j.clientId !== online.clientId && j.face !== face);
-          G.waiting = (G.waiting || [])
-            .filter(j => j.clientId !== online.clientId && j.face !== face);
-          online.pending = false; online.spectator = false;
-          online.spectatorIntent = false;
-          online.viewSeat = seatIdx; online.wasSeated = true;
-          online.hostClientId = online.clientId; online.isHost = true;
-          settings.auto = false;
-          mySeat = seatIdx;
-          if (G.phase === 'discard' && G.turn === seatIdx && G.turnCtx)
-            G.turnStartedAt = Date.now();   // 接手重新給 30 秒
-          if (G.onlineClaim && G.onlineClaim.needed.includes(seatIdx) &&
-              !G.onlineClaim.responses[seatIdx])
-            G.onlineClaim.deadline = Math.max(G.onlineClaim.deadline,
-              Date.now() + 15000);
-          setMessage(FAMILY[face].name +
-            ' 入座接手，牌局繼續（其他座位電腦補／代打）');
-        }
-      } else if (mySeat < 0 && joinChoice === 'fresh' &&
+      if (mySeat < 0 && joinChoice === 'fresh' &&
           G.phase !== 'idle' && !G.matchOver){
         G.pendingJoins = (G.pendingJoins || [])
           .filter(j => j.clientId !== online.clientId && j.face !== face);
@@ -6413,7 +6680,6 @@ async function onlineJoin(spectate, takeover, joinChoice){
     render();
     updateModeButtons();
     onlineAfterAdopt();
-    if (joinChoice === 'resume') onlineResumeChecks(99999);
     startHeartbeat();
     scheduleOnlinePoll();
   } catch (e) {
@@ -6489,9 +6755,11 @@ function onlineApplyPendingJoins(includeFresh){
 function lobbyPhaseLabel(snap){
   if (!snap) return '空桌';
   const wind = WINDS[snap.roundWind || 0] + '風' + WINDS[snap.dealerSeat || 0];
-  if (snapshotTablePaused(snap))
-    return '無真人在線，牌局暫停（' + wind +
-      (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') + '）';
+  if (snapshotNeedsFastFinish(snap))
+    return snapshotFastFinishFresh(snap)
+      ? '無真人在線，電腦快速代打完當前一局中（打完回大廳）'
+      : '無真人坐在桌上，電腦將自動快速代打完當前一局回大廳（' +
+        wind + (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') + '）';
   if (snap.phase === 'dice') return '擲骰決定座位中';
   if (snap.phase === 'over') return wind + ' 已結算，等下一局';
   if (snap.phase === 'idle')
@@ -6545,10 +6813,10 @@ function lobbyHTML(){
     FAMILY[j.face].name + '（' + choiceLabel(j.choice || 'join', false) +
     (j.offline ? '·離線' : '') + '）');
   return head + '牌桌狀態：<b>' + lobbyPhaseLabel(snap) + '</b><br>' + seats +
-    (snapshotTablePaused(snap)
-      ? '<br><b>四個座位都代打／離線、無真人在線，牌局已暫停，' +
-        '電腦不再自己打下去。</b>按「線上大廳入座」可選入座繼續這一局，' +
-        '或進大廳開新局（舊局不結算）。'
+    (snapshotNeedsFastFinish(snap)
+      ? '<br><b>四個座位都代打／離線、無真人坐在桌上：電腦會自動' +
+        '快速代打完當前一局並結算，然後回大廳等待，不打完整將、' +
+        '不用手動清桌。</b>'
       : snap.phase === 'idle' && !snapshotHasLiveHuman(snap)
         ? '<br><b>空大廳：無真人在線。</b>第一位入座的人當桌主，按開始開局。'
         : '') +
@@ -6561,9 +6829,8 @@ function lobbyHTML(){
     '桌上的人可選跳出玩新局或等她加入舊局，桌主可開新局。' +
     '大廳每 3 秒更新一次（只讀 1 筆、隱藏停）；打牌中有人在大廳等待，畫面角落會顯示他的選擇，點提示可看大家的選擇並改選；每 5 秒檢查一次、隱藏停，牌局輪詢剛讀過就不額外讀。' +
     '出牌／決定限 30 秒，連續逾時 3 次或離線 90 秒轉電腦代打（輸贏照算本人）；' +
-    '四個座位都代打／離線、無真人在線時牌局暫停，不再假裝進行中；' +
-    '真人入座可繼續這一局或開新局。看大廳／入座會先掃心跳，逾 90 秒無心跳的殘留真人座位立刻標離線，' +
-    '同身分新裝置直接接管舊座位；殘留舊局桌主離線時，入座可接管開新局。</span>' +
+    '四個座位都代打／離線、無真人坐在桌上時，電腦自動快速代打完當前一局結算回大廳（不逐歩同步寫入、省額度），不打完整將、不用手動清桌。看大廳／入座會先掃心跳，逾 90 秒無心跳的殘留真人座位立刻標離線，' +
+    '同身分新裝置直接接管舊座位；殘留舊局也會自動快速打完回大廳。單機練習維持慢慢代打／觀戰。</span>' +
     lobbyUpdatedLabel() +
     (online.lobbyLoading ? '<br><span class="small">更新中…</span>' : '');
 }
@@ -6594,6 +6861,7 @@ async function refreshLobby(manual){
     return;
   }
   online.lobbyInFlight = true;
+  let fastFinishParsed = null;
   if (manual){
     online.lobbyLoading = true;
     renderLobbyBox();
@@ -6609,6 +6877,15 @@ async function refreshLobby(manual){
     // 「離線·電腦代打」、等待殘留不顯示，不讓殘留真人看起來還在桌上
     // （只查疑似離線者、每身分 25 秒最多 1 讀，不增加大廳輪詢負擔）
     if (snap) await sweepStaleSnapshot(snap, null);
+    // 自動清桌：看大廳看到無真人坐在桌上的舊局（殘留也一樣），
+    // 這台裝置就自動快速代打完當前一局回大廳，不用手動清；
+    // 別人在打就等他，失敗 60 秒內不重試避免連環寫入
+    if (!online.active && snap && snapshotNeedsFastFinish(snap) &&
+        !snapshotFastFinishFresh(snap) &&
+        Date.now() - (online.lobbyFastFinishAt || 0) > 60000 &&
+        typeof document !== 'undefined' && !document.hidden &&
+        document.getElementById('lobbyBox'))
+      fastFinishParsed = parsed;
     online.lobbySnapshot = snap;
     online.lobbyError = null;
     online.lobbyLoaded = true;
@@ -6622,7 +6899,30 @@ async function refreshLobby(manual){
     online.lobbyUpdatedAt = Date.now();
     renderLobbyBox();
   }
+  if (fastFinishParsed){
+    startLobbyFastFinish(fastFinishParsed);
+    return;
+  }
   if (manual) startLobbyPoll();
+}
+/* 首頁看大廳時自動清桌：暫時接手牌桌快速打完當前一局，
+   結算回大廳後還原首頁（單機狀態／設定不動） */
+function startLobbyFastFinish(parsed){
+  online.lobbyFastFinishAt = Date.now();
+  const home = { G:G, base:settings.base, perTai:settings.perTai,
+    difficulty:settings.difficulty, auto:settings.auto,
+    spectate:settings.spectate };
+  stopLobbyPoll();
+  online.active = true; online.kicked = false;
+  online.spectatorIntent = true;
+  online.shownResultSerial = null; online.shownDiceId = null;
+  settings.spectate = false; settings.auto = false;
+  online.fastFinishOpts = { restoreHome:home };
+  adoptSnapshot(parsed);
+  updateModeButtons();
+  render();
+  if (!online.fastFinish && online.active)
+    restoreHomeAfterFastFinish({ restoreHome:home }, { aborted:true });
 }
 function startLobbyPoll(){
   if (online.lobbyTimer || document.hidden || online.active) return;
@@ -6640,11 +6940,34 @@ function stopLobbyPoll(){
 }
 
 /* ---------- 結算寫入 server（點數中控 + 摘要保留 300） ---------- */
-async function onlineWriteSettlement(entry){
+async function onlineWriteSettlement(entry, checkExisting){
   if (!online.active || !entry) return;
   if (online.settlementDoneSerial === entry.serial) return;
   online.settlementDoneSerial = entry.serial;
   G.recordCount = (G.recordCount || 0) + 1;
+  if (checkExisting){
+    // 快速代打接手前一台可能已結算但沒寫回大廳：先查結算紀錄，
+    // 已存在就不重複寫點數；不存在就先讀四家最新累計再寫，
+    // 避免用舊快取把局數／累計寫回去（只多 1+4 讀）
+    try {
+      const existing = await fsGetDoc(
+        FS_TABLE + '/records/r' + entry.serial);
+      if (existing) return;
+      await Promise.all(G.seats.map(async seat => {
+        const face = seat.player.faceIndex;
+        if (face == null) return;
+        const d = await fsGetDoc(FS_TABLE + '/players/' + face);
+        if (d) online.totalsByFace[face] = {
+          faceIndex:face, name:FAMILY[face].name,
+          score: typeof d.score === 'number' ? d.score : 10000,
+          hands:d.hands || 0, wins:d.wins || 0, tsumo:d.tsumo || 0,
+          dealIn:d.dealIn || 0, net:d.net || 0,
+        };
+      }));
+    } catch (e) {
+      if (e.status === 429) online.quotaUntil = Date.now() + 60000;
+    }
+  }
   // 先固定本局四家身分/點數：寫入途中若進全新局大廳換了座位，
   // 結算仍記本局的人，不會記到新入座的人頭上
   const seatInfo = G.seats.map(seat => ({
@@ -7052,28 +7375,34 @@ async function doAdminForceClear(){
 
 /* ---------- 離開／狀態面板 ---------- */
 function showOnlineLeaveConfirm(){
+  if (online.fastFinish && online.fastFinish.restoreHome) return;
   const ov = document.getElementById('overlay');
   ui.prevOverlayHTML = ov.classList.contains('show') ? ov.innerHTML : null;
   const hs = G.seats.findIndex(s => s.player.controller === 'human');
-  const otherLive = G.seats.some(x => x.player.controller === 'remote' &&
-      !x.player.offline) ||
-    visibleJoins((G.pendingJoins || []).concat(G.waiting || []))
-      .some(j => j.clientId !== online.clientId && !j.offline);
+  const otherSeatedLive = G.seats.some(x =>
+    x.player.controller === 'remote' && !x.player.offline);
   let body;
-  if (online.spectator || online.kicked)
-    body = onlineTablePaused()
-      ? '<p>離開線上觀戰。牌局目前<b>無真人在線，暫停中</b>，不算你的錢。</p>'
+  if (online.fastFinish)
+    body = '<p>電腦正在<b>快速代打完當前一局</b>並結算，打完回大廳等待；' +
+      '確定離開會等這幾秒打完再回首頁。</p>';
+  else if (online.spectator || online.kicked)
+    body = onlineNeedsFastFinish()
+      ? '<p>離開線上觀戰。桌上無真人，電腦會<b>自動快速代打完當前一局</b>' +
+        '結算回大廳，不算你的錢。</p>'
       : '<p>離開線上觀戰，牌局繼續進行，不算你的錢。</p>';
   else if (online.pending || myOnlineEntry())
     body = '<p>取消' + (myOnlineEntry() && myOnlineEntry().choice === 'fresh'
-      ? '等全新局' : '下一局加入') + '，離開大廳等待名單。</p>';
+      ? '等全新局' : '下一局加入') + '，離開大廳等待名單。' +
+      (!otherSeatedLive && G.phase !== 'idle'
+        ? '桌上無真人，電腦會自動快速代打完當前一局結算回大廳。' : '') +
+      '</p>';
   else if (G.phase === 'idle')
     body = '<p>還沒開打，離開大廳不會扣點；你的座位空出來，' +
       '點數與紀錄仍存在 server，之後選同一身分隨時回來入座。</p>';
-  else if (!otherLive)
-    body = '<p>你是<b>最後一位在線真人</b>。離開後四個座位都代打／離線，' +
-      '<b>牌局暫停</b>，電腦不會自己打下去浪費額度，也不會假裝進行中；' +
-      '這一局停在目前進度、不結算。你或家人回來入座可選繼續這一局或開新局。' +
+  else if (!otherSeatedLive)
+    body = '<p>你是<b>最後一位坐在桌上的真人</b>。離開後電腦會<b>快速' +
+      '代打完當前一局</b>並結算，然後回大廳等待，<b>不打完整將、' +
+      '不開新局</b>，輸贏照算你的錢；打完自動回首頁，請稍等幾秒。' +
       '</p><p>你目前 <b>' + fmt(G.seats[hs].player.score) +
       ' 點</b>（server 中控），點數與紀錄保留。</p>';
   else
@@ -7087,7 +7416,17 @@ function showOnlineLeaveConfirm(){
     '<button class="ghostbtn" data-ov="leave-cancel">繼續打</button>');
 }
 async function confirmOnlineLeave(){
+  if (online.fastFinish){
+    // 快速代打中：等當前一局打完結算回大廳，再回首頁
+    showOverlay('<h2>離開中…</h2><p>電腦快速代打完當前一局並結算中，' +
+      '打完回大廳等待並自動回首頁，請稍等幾秒。</p>');
+    online.fastFinish.afterCallbacks.push(() =>
+      goHome('已離開線上牌桌。無真人那一局已由電腦快速代打完並結算，' +
+        '牌桌已回大廳等待，點數與紀錄保留。'));
+    return;
+  }
   const hs = G.seats.findIndex(s => s.player.controller === 'human');
+  const myName = hs >= 0 ? G.seats[hs].player.name : null;
   if (hs >= 0){
     const p = G.seats[hs].player;
     p.controller = 'ai'; p.clientId = null; p.auto = false; p.choice = null;
@@ -7100,8 +7439,21 @@ async function confirmOnlineLeave(){
     j.clientId !== online.clientId);
   G.waiting = (G.waiting || []).filter(j =>
     j.clientId !== online.clientId);
+  if (onlineNeedsFastFinish()){
+    // 最後一位真人離開／取消等待後桌上無真人：不暫停、不留殘局，
+    // 這台裝置自動快速打完當前一局結算回大廳，再回首頁
+    cancelAutoNext();
+    maybeStartOnlineFastFinish({ after: summary => {
+      const delta = summary && summary.entry && myName &&
+        summary.entry.deltas ? summary.entry.deltas[myName] : null;
+      goHome('已離開線上牌桌。無真人那一局已由電腦快速代打完並結算' +
+        (delta != null ? '（你這一局 ' + fmtSigned(delta) + ' 點）' : '') +
+        '，牌桌已回大廳等待，不打完整將；點數與紀錄保留。');
+    } });
+    return;
+  }
   if (online.isHost){
-    // 桌主只交給在線真人；交給離線的人只會假裝進行中、沒人驅動
+    // 桌主只交給在線真人；交給離線的人沒人驅動
     const nextSeat = G.seats.find(x => x.player.controller === 'remote' &&
       x.player.clientId && !x.player.offline);
     const nextJoin = visibleJoins(
@@ -7111,24 +7463,13 @@ async function confirmOnlineLeave(){
       : nextJoin ? nextJoin.clientId : null;
     online.isHost = false;
   }
-  const pausedNow = onlineTablePaused();
-  if (pausedNow){
-    // 最後一位真人離開：寫入暫停狀態，桌主清空，不再進行中
-    online.hostClientId = null;
-    online.isHost = false;
-    G.message = ONLINE_PAUSED_MSG;
-    cancelAutoNext();
-  }
   const summary = G.phase === 'idle'
     ? '已離開線上大廳（還沒開打，沒有扣點）。點數與紀錄存在 server，選同一身分隨時回來入座。'
-    : pausedNow
-      ? '已離開線上牌桌。你是最後一位在線真人，牌局已暫停（無真人在線），' +
-        '電腦不會自己打下去；回來入座可繼續這一局或開新局，點數與紀錄保留。'
-      : '已離開線上牌桌。座位由電腦代打、輸贏照算本人，' +
-        '點數與紀錄存在 server，選同一身分隨時回來接手。';
+    : '已離開線上牌桌。座位由電腦代打、輸贏照算本人，' +
+      '點數與紀錄存在 server，選同一身分隨時回來接手。';
   if (!online.spectator || hs >= 0){
     online.kicked = false;
-    // 座位已轉電腦、桌主已交出，仍要把離開／暫停狀態寫回 server，
+    // 座位已轉電腦、桌主已交出，把離開狀態寫回 server，
     // 否則 server 上還留著真人座位假裝進行中
     online.leavingWrite = true;
     try { await onlineWriteNow(true); }
@@ -7171,10 +7512,10 @@ function showOnlinePanel(keepPrev){
       ? '<br>等待／準備一起玩：' + pend.concat(wait).join('、') : '') +
     '<br><span class="small">真人隨到隨打、空位電腦補；中途加入可選下一局加入目前將或等全新局，' +
     '桌上的人可選跳出玩新局或等她加入舊局，桌主可開新局。</span></div>' +
-    (onlineTablePaused()
-      ? '<div class="noteBox"><b>無真人在線，牌局暫停。</b>' +
-        '四個座位都代打／離線，電腦已停止自己打下去；' +
-        '真人入座後可繼續這一局或開新局。</div>' : '') +
+    (onlineNeedsFastFinish()
+      ? '<div class="noteBox"><b>無真人坐在桌上。</b>' +
+        '電腦會自動快速代打完當前一局並結算，然後回大廳等待，' +
+        '不打完整將、不用手動清桌。</div>' : '') +
     onlineChoiceSummaryHTML() + myChoiceButtonsHTML() +
     hostFreshButtonsHTML() +
     '<div class="noteBox"><b>強制離線斷開</b>：沒託管出牌／決定限 30 秒，' +
@@ -7185,7 +7526,7 @@ function showOnlinePanel(keepPrev){
     ' 筆、寫 ' + online.writes + ' 筆。<br>' +
     '省額度做法：只輪詢單一牌桌文件（等別人 2.5 秒／次、自己回合與頁面隱藏停、' +
     '狀態沒變不重繪），每步合併寫同一文件，結算才寫紀錄與點數；' +
-    '心跳 30 秒一次只寫時間戳（有出牌寫入就跳過）；無真人在線牌局暫停時不驅動電腦、輪詢放慢到 15 秒。' +
+    '心跳 30 秒一次只寫時間戳（有出牌寫入就跳過）；無真人坐在桌上時電腦快速代打完當前一局，不逐歩同步寫入，結算才寫入回大廳。' +
     '預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；' +
     '免費額度每天讀 50,000／寫 20,000。</div>' +
     (!online.isHost && (!online.spectator || myOnlineEntry())
@@ -7196,6 +7537,12 @@ function showOnlinePanel(keepPrev){
     '<button class="bigbtn" data-ov="online-panel-close">關閉</button>');
 }
 function stopOnline(){
+  if (online.fastFinish && online.fastFinish.watchdog)
+    clearTimeout(online.fastFinish.watchdog);
+  online.fastFinish = null;
+  online.fastFinishWrite = false;
+  online.fastFinishOpts = null;
+  online.joinAfterLobby = false;
   stopHeartbeat();
   stopOnlinePoll();
   stopLobbyPoll();
@@ -7245,17 +7592,37 @@ function bindUI(){
     if (online.active) onlineSyncSoon();
   });
   $('leaveBtn').addEventListener('click', showLeaveConfirm);
-  $('speedSel').addEventListener('change', e => { settings.speed = parseInt(e.target.value, 10); });
+  $('speedSel').addEventListener('change', e => {
+    const v = parseInt(e.target.value, 10);
+    if (online.fastFinish) online.fastFinish.saved.speed = v;
+    else settings.speed = v;
+  });
   $('limitSel').addEventListener('change', e => { settings.timeLimit = parseInt(e.target.value, 10); });
   $('difficultySel').addEventListener('change', e => { settings.difficulty = e.target.value; if (online.active && online.isHost) onlineSyncSoon(); });
   $('autoBtn').addEventListener('click', () => setAuto(!settings.auto));
   $('soundBtn').addEventListener('click', e => {
+    if (online.fastFinish){
+      online.fastFinish.saved.sound = !online.fastFinish.saved.sound;
+      e.currentTarget.textContent =
+        '音效：' + (online.fastFinish.saved.sound ? '開' : '關');
+      e.currentTarget.setAttribute('aria-pressed',
+        String(online.fastFinish.saved.sound));
+      return;
+    }
     settings.sound = !settings.sound;
     e.currentTarget.textContent = '音效：' + (settings.sound ? '開' : '關');
     e.currentTarget.setAttribute('aria-pressed', String(settings.sound));
     if (settings.sound){ unlockAudio(); sfx('select'); }
   });
   $('voiceBtn').addEventListener('click', e => {
+    if (online.fastFinish){
+      online.fastFinish.saved.voice = !online.fastFinish.saved.voice;
+      e.currentTarget.textContent =
+        '語音：' + (online.fastFinish.saved.voice ? '開' : '關');
+      e.currentTarget.setAttribute('aria-pressed',
+        String(online.fastFinish.saved.voice));
+      return;
+    }
     settings.voice = !settings.voice;
     e.currentTarget.textContent = '語音：' + (settings.voice ? '開' : '關');
     e.currentTarget.setAttribute('aria-pressed', String(settings.voice));
@@ -7320,14 +7687,6 @@ function bindUI(){
     const actBtn = e.target.closest('[data-act]');
     if (actBtn && actBtn.getAttribute('data-act').indexOf('choice-') === 0){
       setMyChoice(actBtn.getAttribute('data-act').replace('choice-', ''));
-      return;
-    }
-    if (actBtn && actBtn.getAttribute('data-act') === 'online-join-resume'){
-      onlineJoin(false, false, 'resume');
-      return;
-    }
-    if (actBtn && actBtn.getAttribute('data-act') === 'online-join-fresh-lobby'){
-      onlineTakeoverResidualTable();
       return;
     }
     if (actBtn && online.active && (online.spectator || online.pending || online.kicked)) return;
@@ -7467,7 +7826,6 @@ function bindUI(){
     else if (act === 'online-join'){ onlineJoin(false); }
     else if (act === 'online-join-next'){ onlineJoin(false, false, 'join'); }
     else if (act === 'online-join-fresh'){ onlineJoin(false, false, 'fresh'); }
-    else if (act === 'online-join-resume'){ onlineJoin(false, false, 'resume'); }
     else if (act === 'choice-stay'){ setMyChoice('stay'); }
     else if (act === 'choice-join'){ setMyChoice('join'); }
     else if (act === 'choice-fresh'){ setMyChoice('fresh'); }
@@ -7487,7 +7845,6 @@ function bindUI(){
     else if (act === 'online-spectate'){ onlineJoin(true); }
     else if (act === 'lobby-refresh'){ refreshLobby(true); }
     else if (act === 'online-takeover'){ onlineJoin(false, true); }
-    else if (act === 'online-residual-takeover'){ onlineTakeoverResidualTable(); }
     else if (act === 'online-takeback'){
       setAuto(false); setMessage('已接手自己打');
       if (G.phase === 'idle') showOnlineWaitingOverlay(); else hideOverlay();
@@ -7618,7 +7975,8 @@ if (typeof module !== 'undefined' && module.exports){
                      shantenOf, shantenCounts, scoreHand, aiChooseDiscard,
                      recommendDiscard, onlineSnapshot, fsEncodeFields, fsDecodeDoc, parseTableDoc, lobbyHTML,
                      choiceLabel, onlineApplyPendingJoins, sweepStaleSnapshot,
-                     snapshotHasLiveHuman, snapshotTablePaused, lobbyPhaseLabel,
+                     snapshotHasLiveHuman, snapshotHasSeatedLiveHuman,
+                     snapshotNeedsFastFinish, lobbyPhaseLabel,
                      emptyLobbySnapshot, isTenpaiHand, discardKeepsTenpaiHand,
                      pongKeepsTenpaiHand, kongClaimKeepsTenpaiHand,
                      ownKongKeepsTenpaiHand };
