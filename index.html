@@ -1007,7 +1007,9 @@ const online = { active:false, spectator:false, pending:false, kicked:false,
   reads:0, writes:0, error:null, status:'單機練習', totalsByFace:{},
   lastEventId:0, shownResultSerial:null, shownDiceId:null,
   settlementDoneSerial:null, historyCache:null, historyAt:0,
-  joinChoice:null, quotaUntil:0, lastPollAt:0 };
+  joinChoice:null, quotaUntil:0, lastPollAt:0,
+  lobbyLoaded:false, lobbySnapshot:null, lobbyError:null, lobbyTimer:null,
+  lobbyLoading:false, lobbyInFlight:false, lobbyUpdatedAt:0 };
 let savedBalances = {};      // { 家人名字: 目前點數 }
 let savedAt = null;          // 上次成功存檔時間（ms）
 let handSerialCounter = 0;   // 跨場次遞增，避免重開後紀錄 serial 撞號被誤判重複
@@ -2804,7 +2806,10 @@ function showStartOverlay(){
     '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
       (ui.identity == null ? '請先選你是誰，再按準備入座'
         : '準備：以「' + FAMILY[ui.identity].name + '」入座線上牌桌') + '</button>' +
-    '<button class="ghostbtn" data-ov="lobby-refresh">查看線上大廳</button>' +
+    '<button class="ghostbtn" id="lobbyRefreshBtn" data-ov="lobby-refresh"' +
+      (online.lobbyLoading ? ' disabled' : '') + '>' +
+      (online.lobbyLoading ? '連線中…請稍等'
+        : online.lobbyLoaded ? '重新整理線上大廳' : '查看線上大廳') + '</button>' +
     '<button class="ghostbtn" data-ov="online-spectate">觀戰線上牌桌</button>' +
     '<button class="ghostbtn" data-ov="start-dice"' + (ui.identity == null ? ' disabled' : '') + '>' +
       '單機練習（你 + 3 電腦）</button>' +
@@ -4605,18 +4610,31 @@ function lobbyPhaseLabel(snap){
   if (snap.phase === 'idle') return '等待開局';
   return wind + ' 第 ' + (snap.handNo || 1) + ' 局進行中';
 }
+function lobbyUpdatedLabel(){
+  if (!online.lobbyUpdatedAt) return '';
+  const d = new Date(online.lobbyUpdatedAt);
+  const pad = n => String(n).padStart(2, '0');
+  return '<br><span class="small">最後更新 ' + pad(d.getHours()) + ':' +
+    pad(d.getMinutes()) + ':' + pad(d.getSeconds()) + '</span>';
+}
 function lobbyHTML(){
   const head = '<b>線上大廳</b> · 真人隨到隨打，不用等滿' +
     '（1 人開桌 3 電腦補、2–3 人空位電腦補、4 人全真人）<br>';
+  // 按下查看立刻有回饋：連線要一兩秒，先顯示連線中，不讓人以為沒反應
+  if (online.lobbyLoading && !online.lobbyLoaded)
+    return head + '<b>連線中…正在看誰在桌上，請稍等</b>';
+  const updating = online.lobbyLoading
+    ? '<br><span class="small">更新中…</span>' : '';
   if (online.lobbyError)
-    return head + onlineErrorHTML(online.lobbyError);
+    return head + onlineErrorHTML(online.lobbyError) +
+      lobbyUpdatedLabel() + updating;
   if (!online.lobbyLoaded)
     return head + '<span class="small">按「查看線上大廳」看誰在桌上；' +
       '選好身分按「準備入座」直接加入，打到一半入座下一局換真人上場。</span>';
   const snap = online.lobbySnapshot;
   if (!snap)
     return head + '目前是<b>空桌</b>：第一位按準備的人開桌當桌主，' +
-      '馬上擲骰開打，3 個電腦補位。';
+      '馬上擲骰開打，3 個電腦補位。' + lobbyUpdatedLabel() + updating;
   const seats = snap.seats.map(ss => {
     const kind = ss.kind === 'ai'
       ? (ss.substituteFace ? '電腦代打' : '電腦')
@@ -4635,11 +4653,45 @@ function lobbyHTML(){
       ? '<br>等待／準備一起玩：' + pend.concat(wait).join('、') : '') +
     '<br><span class="small">開始條件：不用等滿，空位電腦補；' +
     '中途入座不中斷當前局，下一局自動換真人取代電腦。' +
-    '大廳每 3 秒更新一次（只讀 1 筆、隱藏停）。</span>';
+    '大廳每 3 秒更新一次（只讀 1 筆、隱藏停）。</span>' +
+    lobbyUpdatedLabel() +
+    (online.lobbyLoading ? '<br><span class="small">更新中…</span>' : '');
+}
+/* 同步大廳框與按鈕狀態：按下立刻變「連線中…」並停用，
+   完成後顯示最後更新時間，每次按都有看得見的變化 */
+function renderLobbyBox(){
+  const box = document.getElementById('lobbyBox');
+  if (box){
+    const html = lobbyHTML();
+    if (box.innerHTML !== html) box.innerHTML = html;
+  }
+  const btn = document.getElementById('lobbyRefreshBtn');
+  if (btn){
+    btn.disabled = !!online.lobbyLoading;
+    btn.textContent = online.lobbyLoading ? '連線中…請稍等'
+      : online.lobbyLoaded ? '重新整理線上大廳' : '查看線上大廳';
+  }
 }
 async function refreshLobby(manual){
-  ensureClientId();
+  if (online.lobbyInFlight){
+    // 已在連線（例如自動更新中）：照樣給回饋並把大廳捲進畫面
+    if (manual){
+      online.lobbyLoading = true;
+      renderLobbyBox();
+      const box = document.getElementById('lobbyBox');
+      if (box) box.scrollIntoView({ block:'nearest' });
+    }
+    return;
+  }
+  online.lobbyInFlight = true;
+  if (manual){
+    online.lobbyLoading = true;
+    renderLobbyBox();
+    const box = document.getElementById('lobbyBox');
+    if (box) box.scrollIntoView({ block:'nearest' });
+  }
   try {
+    ensureClientId();
     const doc = await fsGetDoc(FS_TABLE);
     const parsed = parseTableDoc(doc);
     online.lobbySnapshot = parsed ? parsed.snap : null;
@@ -4648,12 +4700,12 @@ async function refreshLobby(manual){
   } catch (e) {
     online.lobbyError = e;
     online.lobbyLoaded = true;
-    if (e.status === 403) stopLobbyPoll();
-  }
-  const box = document.getElementById('lobbyBox');
-  if (box){
-    const html = lobbyHTML();
-    if (box.innerHTML !== html) box.innerHTML = html;
+    if (e && e.status === 403) stopLobbyPoll();
+  } finally {
+    online.lobbyInFlight = false;
+    online.lobbyLoading = false;
+    online.lobbyUpdatedAt = Date.now();
+    renderLobbyBox();
   }
   if (manual) startLobbyPoll();
 }
