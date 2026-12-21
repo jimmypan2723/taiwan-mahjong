@@ -1043,7 +1043,8 @@ const online = { active:false, spectator:false, pending:false, kicked:false,
   lobbyLoading:false, lobbyInFlight:false, lobbyUpdatedAt:0,
   lobbyWaitTimer:null, lastTableReadAt:0,
   heartbeatTimer:null, heartbeatInFlight:false, lastAliveWriteAt:0,
-  presenceTs:{}, presenceCheckedAt:{}, presenceInFlight:{} };
+  presenceTs:{}, presenceClient:{}, presenceCheckedAt:{},
+  presenceInFlight:{} };
 let savedBalances = {};      // { 家人名字: 目前點數 }
 let savedAt = null;          // 上次成功存檔時間（ms）
 let handSerialCounter = 0;   // 跨場次遞增，避免重開後紀錄 serial 撞號被誤判重複
@@ -2961,7 +2962,9 @@ function showStartOverlay(){
     '大廳會顯示每個人的選擇，桌主可開新局。' +
     '沒託管也要守時：出牌／決定限 30 秒，逾時電腦代打這一步；' +
     '連續逾時 3 次或離線 90 秒判定離線，座位轉電腦代打（輸贏照算本人），' +
-    '回來按「接手自己打」即可。舊局殘留且桌主離線時，新人可接管進大廳開新局。' +
+    '回來按「接手自己打」即可。入座／看大廳會先檢查桌上真人心跳，' +
+    '逾 90 秒無心跳的殘留座位立刻標離線轉電腦；同身分換裝置回來直接接管舊座位，' +
+    '不會一直看到自己還在桌上。舊局殘留且桌主離線時，新人可接管進大廳開新局。' +
     '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置（下方管理員區），其他人不能重置。</p>' +
     '<div class="onlineBox" id="lobbyBox">' + lobbyHTML() + '</div>' +
     '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
@@ -3342,7 +3345,7 @@ function showRulesOverlay(){
     '<li>同一身分同時只能一台裝置打；另一台選同一身分會提示，可接手（原裝置改觀戰）。</li>' +
     '<li>線上牌桌是家人信任制（同四川省公開成績）：知道網址的人能選身分入座，懂程式的人看得到牌桌資料（含手牌）、也能直接改 server 資料，所以遊戲介面雖只有逸民身分有管理員重置按鈕（重置會寫入紀錄留痕），仍請不要把網址傳給陌生人；要真正防陌生人改點數，需改成登入驗證＋server 驗證的版本。</li>' +
     '<li>點數與紀錄存在 Firebase server 中控，換裝置接得上；代打、逾時、離開後電腦接手，輸贏都照算本人，防逃帳。</li>' +
-    '<li>強制離線斷開（沒託管也一樣）：出牌與吃碰槓胡／搶槓決定都限 30 秒，畫面倒數，逾時電腦代打／代決這一步，本人下一回合仍可自己打；連續逾時 3 次，或 90 秒無心跳（關掉／切走頁面），判定離線：座位轉電腦代打（輸贏照算本人），大廳與座位顯示「離線·電腦代打」，在大廳等待的人離線會移出等待名單。回來後按「接手自己打」（或上方「代打：關」）就自己打，連續逾時歸零。桌主離線時其他真人會接手桌主驅動牌局；牌局打一半的殘留桌若桌主離線逾時，新入座的人可選擇接管進大廳開新局（點數保留、舊局不結算）。</li>' +
+    '<li>強制離線斷開（沒託管也一樣）：出牌與吃碰槓胡／搶槓決定都限 30 秒，畫面倒數，逾時電腦代打／代決這一步，本人下一回合仍可自己打；連續逾時 3 次，或 90 秒無心跳（關掉／切走頁面），判定離線：座位轉電腦代打（輸贏照算本人），大廳與座位顯示「離線·電腦代打」，在大廳等待的人離線會移出等待名單。回來後按「接手自己打」（或上方「代打：關」）就自己打，連續逾時歸零。入座與看大廳時會先檢查所有真人座位心跳，逾 90 秒無心跳的殘留座位（舊裝置留下的）立刻標離線轉電腦、等待殘留移出名單，同身分新裝置入座直接接管舊座位，不會永久佔桌；桌主離線時其他真人會接手桌主驅動牌局；牌局打一半的殘留桌若桌主離線逾時，新入座的人可選擇接管進大廳開新局（點數保留、舊局不結算）。</li>' +
     '<li>省 Firebase 額度：只同步單一牌桌文件，等別人時每 2.5 秒讀 1 筆，自己回合與頁面隱藏時完全停輪詢；大廳每 3 秒讀 1 筆、隱藏停；每步動作合併寫入同一文件，結算才寫紀錄。心跳每 30 秒只合併寫一筆時間戳（有出牌寫入就跳過、不額外讀），桌主只在有人疑似離線時才查他的心跳。預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；免費額度每天讀 50,000／寫 20,000，家人玩綽綽有餘。上方「線上」可看本次實際讀寫筆數。</li></ul>' +
     '<h3>操作</h3><ul>' +
     '<li>點選牌再點一次（或按「打出」）出牌；紅色「聽」表示打該張就聽牌，下方會顯示聽哪些牌、剩幾張。</li>' +
@@ -3641,8 +3644,11 @@ function setSpectate(on){
      該步；連續逾時 3 次或 90 秒無心跳判定離線，座位轉電腦代打
      （輸贏照算本人），大廳顯示離線，等待者離線移出名單，回來
      可接手。心跳 30 秒一次只合併寫 presence 時間戳，有狀態
-     寫入就跳過；桌主只在有人疑似離線時查 presence（省讀取）。
-     殘留桌（打一半＋桌主離線逾時）新人可接管進大廳開新局。
+     寫入就跳過；只在有人疑似離線時查 presence（省讀取）。
+     入座／看大廳先掃所有真人座位心跳，逾 90 秒標離線轉電腦或
+     釋放等待座位，同身分新 client 直接接管殘留座位；判定不只
+     桌主做，桌主本身殘留也清得掉。殘留桌（打一半＋桌主離線
+     逾時）新人可接管進大廳開新局。
    - 桌主 client 驅動電腦座位與離線真人座位；真人隨到隨打：
      1 人開桌 3 電腦補、2–3 人空位電腦補、4 人全真人，不用等滿。
      打到一半入座者下一局換真人取代電腦，不中斷當前局。
@@ -4462,10 +4468,12 @@ function unionJoins(a, b){
    （updateMask 只寫 ts/clientId，不碰牌桌文件、不干擾狀態寫入
    前置條件）；30 秒內有出牌等狀態寫入就跳過。頁面隱藏停心跳，
    所以切走／關掉超過 90 秒就會被判定離線。
-   離線判定只由桌主做：某真人已知最後活動超過 70 秒才開始查
-   他的 presence（1 讀、每 25 秒最多查一次），超過 90 秒無
-   心跳判定離線，座位轉電腦代打（輸贏照算本人），大廳與座位
-   顯示離線；心跳回來清離線標記，代打維持，本人按接手自己打。 */
+   離線判定不只桌主做：桌上／等待中的真人、以及入座與看大廳時
+   都會檢查所有真人座位心跳（已知最後活動超過 70 秒才查
+   presence，1 讀、每身分 25 秒最多查一次），超過 90 秒無心跳
+   立刻標離線轉電腦代打（輸贏照算本人）或釋放等待座位，大廳與
+   座位顯示離線；同身分新裝置入座直接接管殘留座位。心跳回來清
+   離線標記，代打維持，本人按接手自己打。 */
 function myPresenceFace(){
   if (!G) return null;
   const hs = G.seats.findIndex(x => x.player.controller === 'human');
@@ -4528,14 +4536,86 @@ function markSeatOffline(seat, reason){
   setMessage(pl.name + ' 離線（' + reason +
     '），座位轉電腦代打，輸贏照算本人；回來可接手');
   const c = G.onlineClaim;
+  const hostSeat = G.seats.find(x => x.player.clientId &&
+    x.player.clientId === online.hostClientId);
+  const hostGone = !hostSeat || hostSeat.player.offline;
   if (c && c.needed.includes(seat) && !c.responses[seat]){
     fillClaimResponseAI(seat);
-    if (claimComplete()){ finalizeOnlineClaim(false); return; }
+    if (claimComplete() && (online.isHost || hostGone)){
+      finalizeOnlineClaim(false);
+    } else if (claimComplete()) scheduleOnlinePoll(600);
   } else if (G.phase === 'discard' && G.turn === seat && G.turnCtx &&
              online.isHost) {
     later(() => aiTurnAction(seat), 600);
   }
   render(); onlineSyncSoon();
+  // 離線的正是桌主：還在桌上／等待的真人立刻接手桌主驅動牌局，
+  // 不讓殘留桌主（例如舊裝置的逸民）卡住整桌沒人驅動
+  if (hostGone && !online.isHost && !online.spectator && !online.kicked &&
+      (G.seats.some(s => s.player.controller === 'human') || online.pending))
+    onlineTakeoverHost(false);
+}
+/* 查某身分的心跳時間戳（presence/{face}，1 讀）：clientId 不符
+   （已被新裝置接手）或文件不存在回 0；網路錯誤回 null（不誤判）。 */
+async function fetchPresenceTs(face, clientId){
+  online.presenceCheckedAt[face] = Date.now();
+  online.presenceInFlight[face] = true;
+  try {
+    const doc = await fsGetDoc(FS_TABLE + '/presence/' + face);
+    const ts = doc && doc.clientId === clientId
+      ? (Date.parse(doc._updateTime) ||
+         (typeof doc.ts === 'number' ? doc.ts : 0)) : 0;
+    online.presenceTs[face] = ts;
+    online.presenceClient[face] = clientId;
+    return ts;
+  } catch (e) {
+    if (e.status === 429) online.quotaUntil = Date.now() + 60000;
+    return null;
+  } finally { online.presenceInFlight[face] = false; }
+}
+/* 入座／看大廳前先掃所有真人座位與等待名單的心跳：已知最後活動
+   （座位 lastSeen／等待登記時間）逾 90 秒才查 presence 確認
+   （每身分 25 秒最多查 1 次、forceFace 強制查最新），心跳也逾
+   90 秒立刻標離線轉電腦代打，等待殘留直接移出名單釋放座位。
+   這樣舊裝置殘留的真人座位（心跳已停）不會永久佔桌：大廳看得到
+   「離線·電腦代打」，入座寫入時一併存回 server，新人可取代該座位，
+   同身分新裝置則直接接管。回傳被標離線的 faceIndex 清單。 */
+async function sweepStaleSnapshot(snap, forceFace){
+  if (!snap || !Array.isArray(snap.seats)) return [];
+  const now = Date.now();
+  const isStale = async (face, clientId, knownAt) => {
+    if (!clientId || clientId === online.clientId) return false;
+    let known = knownAt || 0;
+    const cached = online.presenceClient[face] === clientId;
+    if (cached) known = Math.max(known, online.presenceTs[face] || 0);
+    if (now - known <= ONLINE_OFFLINE_MS) return false;
+    const recentlyChecked = cached &&
+      now - (online.presenceCheckedAt[face] || 0) < 25000;
+    if (forceFace === face || !recentlyChecked){
+      if (online.presenceInFlight[face]) return false;
+      const ts = await fetchPresenceTs(face, clientId);
+      if (ts == null) return false;   // 查不到先不標，避免誤踢
+      known = Math.max(knownAt || 0, ts);
+    }
+    return now - known > ONLINE_OFFLINE_MS;
+  };
+  const staleFaces = [];
+  await Promise.all(snap.seats.map(async ss => {
+    if (ss.kind === 'human' &&
+        await isStale(ss.faceIndex, ss.clientId, ss.lastSeen)){
+      ss.offline = true;
+      ss.auto = true;                 // 轉電腦代打，輸贏照算本人
+      staleFaces.push(ss.faceIndex);
+    }
+  }));
+  for (const key of ['pendingJoins', 'waiting']){
+    const list = snap[key] || [];
+    if (!list.length) continue;
+    const verdicts = await Promise.all(
+      list.map(j => isStale(j.face, j.clientId, j.at)));
+    snap[key] = list.filter((j, i) => !verdicts[i]);
+  }
+  return staleFaces;
 }
 function applyPresence(face, clientId, ts){
   const now = Date.now();
@@ -4575,55 +4655,46 @@ function applyPresence(face, clientId, ts){
   }
 }
 async function checkPresence(face, clientId){
-  online.presenceCheckedAt[face] = Date.now();
-  online.presenceInFlight[face] = true;
-  try {
-    const doc = await fsGetDoc(FS_TABLE + '/presence/' + face);
-    const ts = doc && doc.clientId === clientId
-      ? (Date.parse(doc._updateTime) ||
-         (typeof doc.ts === 'number' ? doc.ts : 0)) : 0;
-    online.presenceTs[face] = ts;
-    if (online.isHost) applyPresence(face, clientId, ts);
-    else {
-      // 非桌主只查桌主（大廳／結算等太久）：桌主離線就接手桌主
-      const hostSeat = G.seats.find(x => x.player.clientId &&
-        x.player.clientId === online.hostClientId);
-      if (hostSeat && Date.now() -
-          Math.max(ts, hostSeat.player.lastSeen || 0) > ONLINE_OFFLINE_MS)
-        onlineTakeoverHost(false);
-    }
-  } catch (e) {
-    if (e.status === 429) online.quotaUntil = Date.now() + 60000;
-  } finally { online.presenceInFlight[face] = false; }
+  const ts = await fetchPresenceTs(face, clientId);
+  if (ts == null) return;
+  if (onlineCanWrite()){
+    // 不只桌主：還在桌上／等待的真人都能判定殘留座位離線並寫回，
+    // 桌主自己就是殘留座位時也清得掉（標離線後由真人接手桌主）
+    applyPresence(face, clientId, ts);
+  } else {
+    const hostSeat = G.seats.find(x => x.player.clientId &&
+      x.player.clientId === online.hostClientId);
+    if (hostSeat && Date.now() -
+        Math.max(ts, hostSeat.player.lastSeen || 0) > ONLINE_OFFLINE_MS)
+      onlineTakeoverHost(false);
+  }
 }
 function maybeCheckPresence(ageMs){
   if (!online.active || online.kicked ||
       typeof document === 'undefined' || document.hidden ||
       Date.now() < online.quotaUntil) return;
+  // 觀戰者不能寫回 server，不做判定（看大廳／入座掃描會標示）；
+  // 桌上與等待中的真人檢查所有遠端真人座位與等待名單
+  if (!onlineCanWrite()) return;
   const now = Date.now();
   const targets = [];
-  if (online.isHost){
-    for (const seat of G.seats){
-      const pl = seat.player;
-      if (pl.controller === 'remote' && pl.clientId)
-        targets.push({ face:pl.faceIndex, clientId:pl.clientId,
-          known:Math.max(online.presenceTs[pl.faceIndex] || 0,
-                         pl.lastSeen || 0), offline:pl.offline });
-    }
-    for (const j of visibleJoins((G.pendingJoins || []).concat(G.waiting || [])))
-      targets.push({ face:j.face, clientId:j.clientId,
-        known:Math.max(online.presenceTs[j.face] || 0, j.at || 0),
-        offline:j.offline });
-  } else if ((G.phase === 'idle' || G.phase === 'over') &&
-             (ageMs || 0) > 60000) {
-    const hostSeat = G.seats.find(x => x.player.controller === 'remote' &&
-      x.player.clientId && x.player.clientId === online.hostClientId);
-    if (hostSeat) targets.push({ face:hostSeat.player.faceIndex,
-      clientId:hostSeat.player.clientId,
-      known:Math.max(online.presenceTs[hostSeat.player.faceIndex] || 0,
-                     hostSeat.player.lastSeen || 0),
-      offline:hostSeat.player.offline });
+  for (const seat of G.seats){
+    const pl = seat.player;
+    if (pl.controller === 'remote' && pl.clientId)
+      targets.push({ face:pl.faceIndex, clientId:pl.clientId,
+        known:Math.max(
+          online.presenceClient[pl.faceIndex] === pl.clientId
+            ? online.presenceTs[pl.faceIndex] || 0 : 0,
+          pl.lastSeen || 0), offline:pl.offline });
   }
+  for (const j of visibleJoins((G.pendingJoins || []).concat(G.waiting || [])))
+    if (j.clientId !== online.clientId)
+      targets.push({ face:j.face, clientId:j.clientId,
+        known:Math.max(
+          online.presenceClient[j.face] === j.clientId
+            ? online.presenceTs[j.face] || 0 : 0,
+          j.at || 0),
+        offline:j.offline });
   for (const t of targets){
     const checked = online.presenceCheckedAt[t.face] || 0;
     const due = (now - t.known > 70000 && now - checked > 25000) ||
@@ -4835,6 +4906,9 @@ async function onlineTakeoverHost(manual){
     if (G.phase === 'idle') showOnlineWaitingOverlay();
     else if (G.phase === 'dice'){ online.shownDiceId = null; onlineAfterAdopt(); }
     else if (G.phase === 'over'){ online.shownResultSerial = null; onlineAfterAdopt(); }
+    else if (G.phase === 'discard' && G.turnCtx &&
+             isAutoSeat(G.turn) && canDriveSeat(G.turn))
+      later(() => aiTurnAction(G.turn), 600);
     onlineResumeChecks(99999);
   }
 }
@@ -5589,20 +5663,29 @@ async function onlineJoin(spectate, takeover, joinChoice){
     const parsed = parseTableDoc(doc);
     if (!parsed) throw new Error('牌桌資料格式不正確');
     const snap = parsed.snap;
+    // 入座先掃所有真人座位心跳：逾 90 秒無心跳的殘留座位立刻標
+    // 離線轉電腦（寫入時存回 server），等待殘留移出名單；
+    // 自己的身分強制查最新心跳，殘留座位直接接管、不再擋在門外
+    await sweepStaleSnapshot(snap, spectate ? null : ui.identity);
     if (!spectate){
       const faceSeat = snap.seats.findIndex(ss => ss.faceIndex === ui.identity);
       const seat = faceSeat >= 0 ? snap.seats[faceSeat] : null;
       if (seat && seat.kind === 'human' && seat.clientId &&
-          seat.clientId !== online.clientId && !takeover){
-        online.active = false;
-        showOverlay('<h2>「' + escHTML(FAMILY[ui.identity].name) +
-          '」已經在桌上了</h2>' +
-          '<p>同一身分同時只能一台裝置打（目前 ' +
-          fmt(seat.score) + ' 點）。如果你換了裝置，可以接手：' +
-          '原裝置會改成觀戰，點數與牌局不中斷。</p>' +
-          '<button class="bigbtn" data-ov="online-takeover">這是我，接手這個身分</button>' +
-          '<button class="ghostbtn" data-ov="online-cancel">換一個身分</button>');
-        return;
+          seat.clientId !== online.clientId){
+        if (seat.offline){
+          takeover = true;   // 舊裝置殘留（已判定離線）：直接接管舊座位
+        } else if (!takeover){
+          online.active = false;
+          showOverlay('<h2>「' + escHTML(FAMILY[ui.identity].name) +
+            '」已經在桌上了</h2>' +
+            '<p>同一身分同時只能一台裝置打（目前 ' +
+            fmt(seat.score) + ' 點），而且那台裝置心跳正常、還在線上。' +
+            '如果你換了裝置，可以接手：' +
+            '原裝置會改成觀戰，點數與牌局不中斷。</p>' +
+            '<button class="bigbtn" data-ov="online-takeover">這是我，接手這個身分</button>' +
+            '<button class="ghostbtn" data-ov="online-cancel">換一個身分</button>');
+          return;
+        }
       }
     }
     // 牌局打一半：先讓加入的人選「下一局加入目前將」或「等全新局」
@@ -5732,11 +5815,13 @@ async function onlineJoin(spectate, takeover, joinChoice){
         G.waiting = (G.waiting || []).filter(j =>
           j.clientId !== online.clientId && j.face !== face);
       }
-      // 桌主不在桌上時，由入座真人接手驅動電腦
+      // 桌主不在桌上、或桌主是已判定離線的殘留座位時，
+      // 由入座真人接手桌主驅動電腦與離線座位
       const hostAlive = G.seats.some(s =>
-        s.player.clientId && s.player.clientId === online.hostClientId) ||
+        s.player.clientId && s.player.clientId === online.hostClientId &&
+        !s.player.offline) ||
         (G.pendingJoins || []).concat(G.waiting || [])
-          .some(j => j.clientId === online.hostClientId);
+          .some(j => j.clientId === online.hostClientId && !j.offline);
       if (!hostAlive && !online.spectator){
         online.hostClientId = online.clientId;
         online.isHost = true;
@@ -5888,7 +5973,9 @@ function lobbyHTML(){
     '中途加入可選下一局加入目前將（不中斷當前局）或等全新局；' +
     '桌上的人可選跳出玩新局或等她加入舊局，桌主可開新局。' +
     '大廳每 3 秒更新一次（只讀 1 筆、隱藏停）；打牌中有人在大廳等待，畫面角落會顯示他的選擇，點提示可看大家的選擇並改選；每 5 秒檢查一次、隱藏停，牌局輪詢剛讀過就不額外讀。' +
-    '出牌／決定限 30 秒，連續逾時 3 次或離線 90 秒轉電腦代打（輸贏照算本人）；殘留舊局桌主離線時，入座可接管開新局。</span>' +
+    '出牌／決定限 30 秒，連續逾時 3 次或離線 90 秒轉電腦代打（輸贏照算本人）；' +
+    '看大廳／入座會先掃心跳，逾 90 秒無心跳的殘留真人座位立刻標離線，' +
+    '同身分新裝置直接接管舊座位；殘留舊局桌主離線時，入座可接管開新局。</span>' +
     lobbyUpdatedLabel() +
     (online.lobbyLoading ? '<br><span class="small">更新中…</span>' : '');
 }
@@ -5929,7 +6016,12 @@ async function refreshLobby(manual){
     ensureClientId();
     const doc = await fsGetDoc(FS_TABLE);
     const parsed = parseTableDoc(doc);
-    online.lobbySnapshot = parsed ? parsed.snap : null;
+    const snap = parsed ? parsed.snap : null;
+    // 看大廳也先掃心跳：逾 90 秒無心跳的真人座位立刻顯示
+    // 「離線·電腦代打」、等待殘留不顯示，不讓殘留真人看起來還在桌上
+    // （只查疑似離線者、每身分 25 秒最多 1 讀，不增加大廳輪詢負擔）
+    if (snap) await sweepStaleSnapshot(snap, null);
+    online.lobbySnapshot = snap;
     online.lobbyError = null;
     online.lobbyLoaded = true;
   } catch (e) {
@@ -6653,7 +6745,7 @@ if (typeof module !== 'undefined' && module.exports){
   module.exports = { tileName, countsFrom, decompositions, canWinWith, waitTiles,
                      shantenOf, shantenCounts, scoreHand, aiChooseDiscard,
                      recommendDiscard, onlineSnapshot, fsEncodeFields, fsDecodeDoc, parseTableDoc, lobbyHTML,
-                     choiceLabel, onlineApplyPendingJoins };
+                     choiceLabel, onlineApplyPendingJoins, sweepStaleSnapshot };
 }
 </script>
 </body>
