@@ -2728,7 +2728,7 @@ function sfx(name){
 /* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」。
    整句連唸時「罵」容易被吃掉、聽起來不夠罵，所以把「阿」「罵」
    分成兩段唸：「罵」放慢、拉高音調、加驚嘆，讓 má（去聲）唸滿唸清楚，
-   更接近台語阿嬤 a-má 的重音。 */
+   更接近台語阿嬤 a-má 的重音。（Pan 試聽確認此唸法可以，維持不改。） */
 function spokenSegments(text){
   const parts = String(text).split('阿嬤');
   if (parts.length === 1) return [{ text: parts[0], rate: 1.05, pitch: 1 }];
