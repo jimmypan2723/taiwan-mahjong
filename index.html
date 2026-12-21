@@ -223,6 +223,10 @@ table.tai td:last-child{text-align:right;font-weight:900;color:var(--gold2);whit
 /* ---------- 使用紀錄 ---------- */
 .badgeSub{background:#7c3aed;color:#fff;border-radius:999px;padding:1px 8px;
   font-size:11px;font-weight:900;white-space:nowrap}
+.badgeTenpai{background:#c0272d;color:#fff;border:1px solid #f3cf7a;
+  border-radius:999px;padding:1px 8px;font-size:11px;font-weight:900;white-space:nowrap}
+.act.tenpai{background:linear-gradient(180deg,#e0343c,#a31621);
+  box-shadow:0 0 0 2px rgba(243,207,122,.8),0 4px 12px rgba(0,0,0,.4)}
 .deltaPos{color:#4ade80;font-weight:900;font-variant-numeric:tabular-nums}
 .deltaNeg{color:#f87171;font-weight:900;font-variant-numeric:tabular-nums}
 .deltaZero{color:var(--muted);font-weight:700;font-variant-numeric:tabular-nums}
@@ -502,6 +506,119 @@ function waitTiles(handTiles, meldCount, visibleCounts){
     c[t]--;
   }
   return waits;
+}
+
+/* ---------- 聽牌鎖定 ----------
+   聽牌後按「聽牌鎖定」：手牌鎖定不換牌，之後摸什麼打什麼
+   （自動打出摸到的牌；可自摸時先問自摸）。有碰／槓機會時
+   先問要不要；碰／槓後若會變成沒聽牌，明確提醒
+   「碰／槓後會變成沒聽」再確認，確認了才解除鎖定碰／槓。
+   吃牌不提供（會換手牌）；碰後仍聽牌時，只能打保持聽牌的牌。
+   鎖定到本局結束或確認碰／槓變沒聽為止，不能中途解鎖換牌。 */
+function isTenpaiHand(hand, meldCount){
+  return hand.length + meldCount * 3 === 16 &&
+    shantenOf(hand, meldCount) === 0;
+}
+function discardKeepsTenpaiHand(hand, meldCount, tile){
+  const rest = hand.slice();
+  const i = rest.indexOf(tile);
+  if (i < 0) return false;
+  rest.splice(i, 1);
+  return isTenpaiHand(rest, meldCount);
+}
+function pongKeepsTenpaiHand(hand, meldCount, tile){
+  const rest = hand.slice();
+  for (let k = 0; k < 2; k++){
+    const i = rest.indexOf(tile);
+    if (i < 0) return false;
+    rest.splice(i, 1);
+  }
+  // 碰後還要打一張（不能打碰進的同張）：有任一打法保持聽牌才算仍聽
+  return [...new Set(rest)].some(t => t !== tile &&
+    discardKeepsTenpaiHand(rest, meldCount + 1, t));
+}
+function kongClaimKeepsTenpaiHand(hand, meldCount, tile){
+  const rest = hand.slice();
+  for (let k = 0; k < 3; k++){
+    const i = rest.indexOf(tile);
+    if (i < 0) return false;
+    rest.splice(i, 1);
+  }
+  return isTenpaiHand(rest, meldCount + 1);
+}
+function ownKongKeepsTenpaiHand(hand, meldCount, kind, tile){
+  const rest = hand.slice();
+  const need = kind === 'concealed' ? 4 : 1;
+  for (let k = 0; k < need; k++){
+    const i = rest.indexOf(tile);
+    if (i < 0) return false;
+    rest.splice(i, 1);
+  }
+  return isTenpaiHand(rest, kind === 'concealed' ? meldCount + 1 : meldCount);
+}
+function isTenpaiLocked(seat){
+  return !!(G && G.tenpaiLock && G.tenpaiLock[seat]);
+}
+function tenpaiWaitsLabel(seat){
+  const s = G.seats[seat];
+  const vis = visibleCounts(seat);
+  const waits = waitTiles(s.hand, s.melds.length, vis);
+  return waits.length
+    ? waits.map(t => tileName(t) + '（剩' + Math.max(0, 4 - vis[t]) + '）').join('、')
+    : '等的牌已絕張';
+}
+
+function canLockTenpai(seat){
+  if (!G || isTenpaiLocked(seat)) return false;
+  if (online.active && (online.spectator || online.pending || online.kicked))
+    return false;
+  if (!online.active && settings.spectate) return false;
+  const s = G.seats[seat];
+  if (isTenpaiHand(s.hand, s.melds.length)) return true;
+  // 自己回合 17 張：選的牌（或摸到的牌）打掉就聽牌，也可直接鎖定打出
+  if (G.phase === 'discard' && G.turn === seat &&
+      s.hand.length + s.melds.length * 3 === 17){
+    const tile = ui.selected != null ? ui.selected : s.drawn;
+    return tile != null && !(G.turnCtx && (G.turnCtx.forbidden || []).includes(tile)) &&
+      discardKeepsTenpaiHand(s.hand, s.melds.length, tile);
+  }
+  return false;
+}
+function lockTenpai(){
+  const hs = humanSeat();
+  if (!canLockTenpai(hs) || ui.pending) return;
+  const s = G.seats[hs];
+  G.tenpaiLock[hs] = true;
+  markHumanDecision(hs);
+  logAction(s.player.name + ' 聽牌鎖定');
+  if (G.phase === 'discard' && G.turn === hs &&
+      s.hand.length + s.melds.length * 3 === 17){
+    const tile = ui.selected != null ? ui.selected : s.drawn;
+    setMessage('聽牌鎖定：打出 ' + tileName(tile) +
+      '，之後摸什麼打什麼（碰／槓會先問）');
+    doDiscard(hs, tile);
+    return;
+  }
+  setMessage('聽牌鎖定：等 ' + tenpaiWaitsLabel(hs) +
+    '，摸什麼打什麼（碰／槓會先問）');
+  render();
+  if (online.active) onlineSyncSoon();
+}
+function breakTenpaiLock(seat, actionLabel){
+  if (!isTenpaiLocked(seat)) return;
+  G.tenpaiLock[seat] = false;
+  logAction(G.seats[seat].player.name + ' ' + actionLabel +
+    '後變成沒聽，解除聽牌鎖定');
+}
+function autoDiscardDrawn(seat){
+  const s = G.seats[seat];
+  if (!isTenpaiLocked(seat) || G.phase !== 'discard' || G.turn !== seat ||
+      !G.turnCtx || !G.turnCtx.canTsumo || s.drawn == null) return;
+  if (canWinWith(s.hand, s.melds.length, null)) return;   // 可自摸先問
+  if (kongOptions(seat).length && !ui.noKong) return;      // 有槓先問
+  setMessage(G.seats[seat].player.name + ' 聽牌鎖定：自動打出摸到的 ' +
+    tileName(s.drawn));
+  doDiscard(seat, s.drawn);
 }
 
 /* ---------- 向聽數 ---------- */
@@ -984,6 +1101,7 @@ function discardReason(e, counts, ctx, pool){
 function currentSuggestion(){
   if (!settings.suggest || !G || (online.active && (online.spectator || online.pending || online.kicked))) return null;
   const hs = humanSeat();
+  if (isTenpaiLocked(hs)) return null;   // 聽牌鎖定：不建議換牌
   if (G.phase !== 'discard' || G.turn !== hs || isAutoSeat(hs)) return null;
   const s = G.seats[hs];
   if (s.hand.length + s.melds.length * 3 !== 17) return null;
@@ -1100,6 +1218,7 @@ function newGameState(players){
     lastDiscard:null, discardCount:0, message:'',
     pendingNext:null, handSerial:0, matchOver:false, diceId:0,
     substitute:[false,false,false,false], aiDecided:[false,false,false,false],
+    tenpaiLock:[false,false,false,false],
     humanDecided:[false,false,false,false], spectateHand:false,
     handSeed:null, wallHash:null, initialWall:[], actionLog:[], handSnapshot:null,
     onlineClaim:null, pendingDraw:null, pendingJoins:[], waiting:[], freshMatchPending:false,
@@ -1117,6 +1236,41 @@ function canDriveSeat(seat){
   const p = G.seats[seat].player;
   if (p.controller === 'human') return true;          // 自己的座位（代打）
   return online.isHost;                                 // 電腦／離線真人由桌主驅動
+}
+/* 無真人在線＝牌局暫停：四個座位都代打／離線（或全是電腦代打座位）、
+   大廳也沒有在線等待的真人時，電腦不再自己打下去浪費額度，
+   大廳與牌桌都顯示「無真人在線，牌局暫停」，不再假裝進行中。
+   代打但人還在線（心跳正常）不算離開，照常連續代打；
+   按離開轉電腦代打座位、或 90 秒無心跳判定離線後，才算無真人在線。
+   有真人回來入座（繼續這一局或開新局）才恢復驅動。 */
+const ONLINE_PAUSED_MSG = '無真人在線，牌局暫停：四個座位都代打／離線，' +
+  '電腦不再自己打下去；有真人入座可繼續這一局或開新局';
+function snapshotHasLiveHuman(snap){
+  if (!snap || !Array.isArray(snap.seats)) return false;
+  if (snap.seats.some(ss => ss.kind === 'human' && !ss.offline)) return true;
+  return (snap.pendingJoins || []).concat(snap.waiting || [])
+    .some(j => j && !j.offline);
+}
+function snapshotTablePaused(snap){
+  return !!snap && !!snap.phase && snap.phase !== 'idle' &&
+    !snapshotHasLiveHuman(snap);
+}
+function onlineHasLiveHuman(){
+  if (!online.active || !G) return true;
+  if (G.seats.some(seat => seat.player.controller !== 'ai' &&
+      !seat.player.offline)) return true;
+  return visibleJoins((G.pendingJoins || []).concat(G.waiting || []))
+    .some(j => !j.offline);
+}
+function onlineTablePaused(){
+  return online.active && !!G && G.phase !== 'idle' && !onlineHasLiveHuman();
+}
+/* 線上驅動守衛：無真人在線暫停，或本頁已切走／隱藏（心跳也停），
+   就不驅動電腦、不寫入；回到頁面或真人入座後再恢復。
+   其他在線真人會接手桌主，不靠隱藏頁面在背景自己打。 */
+function onlineDrivingBlocked(){
+  return onlineTablePaused() ||
+    (online.active && typeof document !== 'undefined' && document.hidden);
 }
 function seatWind(seat){ return (seat - G.dealerSeat + 4) % 4; }
 /* 一將 = 東風圈→南風圈→西風圈→北風圈，每圈四莊（連莊不換莊）。
@@ -1311,6 +1465,8 @@ function startHand(seedOverride){
   // 開局就處於託管／觀戰／補位狀態的真人座位先標代打；
   // 真人若在電腦做決定前接手並親自打，標記會被取消（markHumanDecision）
   G.substitute = G.seats.map((s, i) => isSubstituteSeat(i));
+  G.tenpaiLock = [false,false,false,false];   // 新的一局解除聽牌鎖定
+  ui.confirmKongBreak = null;
   G.aiDecided = [false,false,false,false];
   G.humanDecided = [false,false,false,false];
   // 開局當下就是觀戰模式才算觀戰局（不算真人錢）；中途切入的不算
@@ -1374,6 +1530,14 @@ function revealFlower(seat, flower){
 /* ---------- 摸牌（含補花） ---------- */
 function drawFor(seat, opts){
   opts = opts || {};
+  if (onlineDrivingBlocked()){
+    // 無真人在線／頁面隱藏：保留待摸狀態暫停，真人回來後由桌主補摸繼續
+    G.pendingDraw = { seat:seat, replacement:!!opts.replacement,
+      kongWin:!!opts.kongWin };
+    setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   G.pendingDraw = null;
   const s = G.seats[seat];
   if (!opts.replacement && G.wall.length <= reserve()){ settleDraw(); return; }
@@ -1420,6 +1584,12 @@ function beginDiscardPhase(seat, ctx){
   G.turnStartedAt = Date.now();
   ui.noKong = false;               // 每回合重新給槓／不槓的選擇
   ui.selected = G.seats[seat].drawn;
+  if (onlineDrivingBlocked()){
+    // 無真人在線／頁面隱藏：停在這一步，不排電腦出牌；回來後繼續
+    setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   // 玩家打牌時預選建議的最無用牌（可直接按「打出」，也可改選別張）
   if (!isAutoSeat(seat)){
     const sug = currentSuggestion();
@@ -1428,6 +1598,20 @@ function beginDiscardPhase(seat, ctx){
   render();
   if (isAutoSeat(seat)){
     if (canDriveSeat(seat)) later(() => aiTurnAction(seat), settings.speed);
+  } else if (isTenpaiLocked(seat) &&
+             (!online.active || G.seats[seat].player.controller === 'human')){
+    // 聽牌鎖定：摸什麼打什麼；可自摸／有槓機會時先停下來問
+    const s = G.seats[seat];
+    const canTsumo = ctx.canTsumo && canWinWith(s.hand, s.melds.length, null);
+    if (ctx.canTsumo && s.drawn != null && !canTsumo &&
+        !kongOptions(seat).length){
+      setMessage(s.player.name + ' 聽牌鎖定：自動打出摸到的 ' +
+        tileName(s.drawn));
+      render();
+      later(() => autoDiscardDrawn(seat), 650);
+    }
+    startHumanTimer(() => handleTurnTimeout(seat),
+                    G.turnStartedAt + ONLINE_TURN_LIMIT_MS);
   } else if (!online.active || G.seats[seat].player.controller === 'human') {
     // 線上：自己的回合本機倒數 30 秒；遠端真人由桌主輪詢逾時接手
     startHumanTimer(() => handleTurnTimeout(seat),
@@ -1435,6 +1619,11 @@ function beginDiscardPhase(seat, ctx){
   }
 }
 function aiTurnAction(seat, opts){
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   if (G.phase !== 'discard' || G.turn !== seat) return;
   if (online.active && !canDriveSeat(seat)) return;
   if (!isAutoSeat(seat) && !(opts && opts.timeout)){
@@ -1456,14 +1645,42 @@ function aiTurnAction(seat, opts){
                 flags:{ kongWin:!!ctx.kongWin, lastTile:!!ctx.lastTile, tenhou:!!ctx.tenhou } });
     return;
   }
-  // 槓牌決策
+  // 槓牌決策（聽牌鎖定代打：只槓仍聽牌的槓，不擅自變沒聽）
   if (ctx.canTsumo){
     const kongs = kongOptions(seat);
     for (const k of kongs){
+      if (isTenpaiLocked(seat) &&
+          !ownKongKeepsTenpaiHand(s.hand, s.melds.length, k.kind, k.tile))
+        continue;
       if (aiShouldKong(seat, k)){ declareKong(seat, k); return; }
     }
   }
-  const tile = aiChooseDiscard(aiDiscardCtx(seat, ctx.forbidden || []));
+  if (isTenpaiLocked(seat) && ctx.canTsumo && s.drawn != null){
+    // 聽牌鎖定：摸什麼打什麼
+    setMessage(s.player.name + ' 聽牌鎖定：自動打出摸到的 ' +
+      tileName(s.drawn));
+    doDiscard(seat, s.drawn);
+    return;
+  }
+  let tile = aiChooseDiscard(aiDiscardCtx(seat, ctx.forbidden || []));
+  if (isTenpaiLocked(seat) &&
+      !discardKeepsTenpaiHand(s.hand, s.melds.length, tile)){
+    // 碰後仍聽牌：只能打保持聽牌的牌（挑等牌剩最多的）
+    const keeps = [...new Set(s.hand)].filter(t =>
+      !(ctx.forbidden || []).includes(t) &&
+      discardKeepsTenpaiHand(s.hand, s.melds.length, t));
+    if (keeps.length){
+      const vis = visibleCounts(seat);
+      keeps.sort((a, b) => {
+        const restA = s.hand.slice(); restA.splice(restA.indexOf(a), 1);
+        const restB = s.hand.slice(); restB.splice(restB.indexOf(b), 1);
+        const left = rest => waitTiles(rest, s.melds.length, vis)
+          .reduce((sum, t) => sum + Math.max(0, 4 - vis[t]), 0);
+        return left(restB) - left(restA);
+      });
+      tile = keeps[0];
+    }
+  }
   doDiscard(seat, tile);
 }
 function aiDiscardCtx(seat, forbidden){
@@ -1560,6 +1777,17 @@ function claimOptions(seat, discarder, tile){
 function aiDecideClaim(seat, discarder, tile, opts){
   const s = G.seats[seat];
   if (opts.hu) return { type:'hu', seat:seat, tier:3 };
+  if (isTenpaiLocked(seat)){
+    // 聽牌鎖定代打：不吃；碰／槓只做仍聽牌的，不擅自變沒聽
+    if (opts.kong && kongClaimKeepsTenpaiHand(s.hand, s.melds.length, tile) &&
+        gameRandom() < 0.92)
+      return { type:'kong', seat:seat, tier:2 };
+    if (opts.pong && pongKeepsTenpaiHand(s.hand, s.melds.length, tile) &&
+        gameRandom() < 0.7)
+      return { type:'pong', seat:seat, tier:2 };
+    if (opts.pong) s.passPong = tile;
+    return null;
+  }
   const diff = difficultyParams(null);
   const curShanten = shantenOf(s.hand, s.melds.length);
   const agg = s.player.personality.aggression * diff.claim;
@@ -1610,6 +1838,11 @@ function aiDecideClaim(seat, discarder, tile, opts){
   return null;
 }
 function resolveClaims(discarder, tile){
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   if (G.phase === 'over') return;
   if (online.active){ resolveClaimsOnline(discarder, tile); return; }
   G.phase = 'claim';
@@ -1620,6 +1853,7 @@ function resolveClaims(discarder, tile){
     const seat = (discarder + i) % 4;
     const opts = claimOptions(seat, discarder, tile);
     if (seat === hs && !isAutoSeat(hs)){
+      if (isTenpaiLocked(hs)) opts.chows = [];   // 聽牌鎖定不吃牌換手牌
       humanOpts = opts;
     } else {
       markSubstituteDecision(seat);
@@ -1678,6 +1912,26 @@ function promptHumanClaim(discarder, tile, opts, onlyHu, aiClaims){
 function humanClaimChoice(choice, comboIndex){
   const p = ui.pending;
   if (!p || p.kind !== 'claim') return;
+  const hs0 = humanSeat();
+  if (isTenpaiLocked(hs0) && choice === 'chow'){
+    setMessage('聽牌鎖定中不吃牌（會換手牌）；可以碰／槓（會先提醒）或過');
+    render();
+    return;
+  }
+  if (isTenpaiLocked(hs0) && (choice === 'pong' || choice === 'kong')){
+    const s0 = G.seats[hs0];
+    const keeps = choice === 'pong'
+      ? pongKeepsTenpaiHand(s0.hand, s0.melds.length, p.tile)
+      : kongClaimKeepsTenpaiHand(s0.hand, s0.melds.length, p.tile);
+    if (!keeps && p.confirmBreak !== choice){
+      p.confirmBreak = choice;
+      setMessage('注意：' + (choice === 'pong' ? '碰' : '槓') +
+        '後會變成沒聽，確定要' + (choice === 'pong' ? '碰' : '槓') + '嗎？');
+      render();
+      return;
+    }
+    if (!keeps) breakTenpaiLock(hs0, choice === 'pong' ? '碰' : '槓');
+  }
   clearHumanTimer();
   ui.pending = null;
   const hs = humanSeat();
@@ -1703,6 +1957,11 @@ function humanClaimChoice(choice, comboIndex){
   executeClaim(p.discarder, p.tile, claim);
 }
 function executeClaim(discarder, tile, claim){
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   const seat = claim.seat;
   const s = G.seats[seat];
   // 把被吃碰槓胡的牌從棄牌河拿走
@@ -1964,7 +2223,7 @@ function cancelAutoNext(){
 }
 function scheduleAutoNext(){
   cancelAutoNext();
-  if (typeof document === 'undefined' || !(online.active ? settings.auto : continuousMode()) || !G ||
+  if (typeof document === 'undefined' || onlineTablePaused() || !(online.active ? settings.auto : continuousMode()) || !G ||
       G.phase !== 'over' ||
       !((online.active && G.freshMatchPending && online.isHost) ||
         (!G.matchOver && G.pendingNext))) return;
@@ -1975,9 +2234,11 @@ function scheduleAutoNext(){
     : ' 秒後自動下一局（按上方「代打」可停，打完北風北自動停）');
   const tick = () => {
     ui.autoNextTimer = null;
-    if (!(online.active ? settings.auto : continuousMode()) || !G || G.phase !== 'over') return;
+    if (onlineTablePaused() || !(online.active ? settings.auto : continuousMode()) || !G || G.phase !== 'over') return;
     if (G.matchOver && !(online.active && G.freshMatchPending)) return;
-    if (scheduler.paused){ ui.autoNextTimer = setTimeout(tick, 1200); return; }
+    if (scheduler.paused || onlineDrivingBlocked()){
+      ui.autoNextTimer = setTimeout(tick, 1200); return;
+    }
     const ov = document.getElementById('overlay');
     if (ov && ov.classList.contains('show') &&
         !document.getElementById('nextHandBtn')){
@@ -1994,6 +2255,11 @@ function scheduleAutoNext(){
 }
 function goNextHand(){
   cancelAutoNext();
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   if (online.active && G.freshMatchPending){
     // 桌主已決定開全新局：不再打目前將的下一局，進大廳組新局
     if (online.isHost) onlineEnterFreshLobby();
@@ -2318,11 +2584,14 @@ function renderMatchChip(){
   const el = document.getElementById('matchChip');
   if (el){
     if (online.active){
-      const humans = G.seats.filter(s => s.player.controller !== 'ai').length;
+      const humans = G.seats.filter(s => s.player.controller !== 'ai' &&
+        !s.player.offline).length;
       const pendList = visibleJoins((G.pendingJoins || []).concat(G.waiting || []));
       const pend = pendList.length;
       const freshN = pendList.filter(j => j.choice === 'fresh').length;
-      el.textContent = '線上牌桌：真人 ' + humans + '/4' +
+      el.textContent = '線上牌桌：' +
+        (onlineTablePaused() ? '無真人在線，牌局暫停 · ' : '') +
+        '在線真人 ' + humans + '/4' +
         (pend ? ' · 大廳等待 ' + pend +
           (freshN ? '（等全新局 ' + freshN + '）' : '（下一局加入）') : '') +
         (G.freshMatchPending ? ' · 已決定開全新局' : '') +
@@ -2446,11 +2715,15 @@ function sfx(name){
   setTimeout(tryPlay, 80);   // 部分瀏覽器 promise 先 resolve、state 後翻
 }
 /* ---------- 語音報牌／數台 ---------- */
+/* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」 */
+function spokenText(text){
+  return String(text).split('阿嬤').join('阿罵');
+}
 function speak(text){
   if (!settings.voice || typeof speechSynthesis === 'undefined') return;
   try {
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(text);
+    const u = new SpeechSynthesisUtterance(spokenText(text));
     u.lang = 'zh-TW'; u.rate = 1.05;
     // 語音可能把 AudioContext 打入 interrupted：唸完立刻恢復，
     // 下一手出牌／摸牌音效才有聲音
@@ -2465,7 +2738,7 @@ function countTaiVoice(items, totalTai){
     const lines = items.map(i => i.name + cnNum(i.tai) + '台');
     lines.push(items.length ? '共' + cnNum(totalTai) + '台' : '無台');
     lines.forEach((line, i) => {
-      const u = new SpeechSynthesisUtterance(line);
+      const u = new SpeechSynthesisUtterance(spokenText(line));
       u.lang = 'zh-TW'; u.rate = 1.0;
       if (i === lines.length - 1)
         u.onend = u.onerror = () => { if (settings.sound) ensureAudio(); };
@@ -2554,6 +2827,7 @@ function timeoutMessage(seat, what){
 }
 /* 出牌逾時：電腦代打這一步；未達連續上限時本人下一回合仍自己打 */
 function handleTurnTimeout(seat){
+  if (onlineDrivingBlocked()) return;
   if (!G || G.phase !== 'discard' || G.turn !== seat || isAutoSeat(seat))
     return;
   if (!online.active){ aiTurnAction(seat, { timeout:true }); return; }
@@ -2599,6 +2873,7 @@ function chipHTML(seat){
       (s.player.offline ? '離線·電腦代打' : '代打中') + '</span>';
   else if (s.player.controller === 'human' && s.player.timeouts)
     html += '<span class="sub">逾時' + s.player.timeouts + '次</span>';
+  if (isTenpaiLocked(seat)) html += '<span class="badgeTenpai">聽牌鎖定</span>';
   if (G.substitute && G.substitute[seat]) html += '<span class="badgeSub">代打局</span>';
   if (!online.active && settings.spectate && settings.reveal && s.hand.length + s.melds.length * 3 === 16){
     const sh = shantenOf(s.hand, s.melds.length);
@@ -2658,6 +2933,8 @@ function riverHTML(seat){
 function humanStatusHTML(){
   const hs = humanSeat();
   const s = G.seats[hs];
+  if (onlineTablePaused())
+    return '<span class="wait">' + ONLINE_PAUSED_MSG + '</span>';
   if (online.active && online.pending)
     return '<span class="wait">你選了下一局加入目前將：這一局打完，下一局換你上場（不中斷當前局）</span>';
   if (online.active && online.spectator && myOnlineEntry() &&
@@ -2675,13 +2952,12 @@ function humanStatusHTML(){
   if (equiv === 16){
     const sh = shantenOf(s.hand, s.melds.length);
     if (sh === 0){
-      const vis = visibleCounts(hs);
-      const waits = waitTiles(s.hand, s.melds.length, vis);
-      if (waits.length){
-        return '聽牌！等 <span class="wait">' +
-          waits.map(t => tileName(t) + '（剩' + Math.max(0, 4 - vis[t]) + '）').join('、') + '</span>';
-      }
-      return '聽牌（等的牌已絕張）';
+      const label = tenpaiWaitsLabel(hs);
+      return (isTenpaiLocked(hs)
+        ? '聽牌鎖定：等 <span class="wait">' + label +
+          '</span>，摸什麼打什麼（碰／槓會先問）'
+        : '聽牌！等 <span class="wait">' + label +
+          '</span>，可按「聽牌鎖定」鎖定手牌');
     }
     return cnNum(sh) + '向聽';
   }
@@ -2762,6 +3038,17 @@ function humanHandHTML(){
 function actionsHTML(){
   const hs = humanSeat();
   let html = '';
+  if (onlineTablePaused()){
+    return '<div id="actions"><span class="hint">' + ONLINE_PAUSED_MSG +
+      '</span>' +
+      (ui.identity != null
+        ? '<button class="act discard" data-act="online-join-resume">' +
+          '入座繼續這一局</button>' +
+          '<button class="pill" data-act="online-join-fresh-lobby">' +
+          '進大廳開新局</button>'
+        : '<span class="hint">回首頁選身分入座後可繼續或開新局</span>') +
+      '</div>';
+  }
   if (online.active && (online.pending || online.spectator || online.kicked)){
     const entry = myOnlineEntry();
     if (entry && G.phase !== 'idle' && !G.matchOver){
@@ -2777,21 +3064,49 @@ function actionsHTML(){
       (online.pending ? '等待下一局加入…可以先看這一局' : '觀戰中，等牌局進行') + '</span></div>';
   }
   if (online.active && G.onlineClaim && !ui.pending)
-    return '<div id="actions"><span class="hint">等其他人決定吃碰槓胡…（最多 30 秒，逾時電腦代決）</span></div>';
+    return '<div id="actions"><span class="hint">等其他人決定吃碰槓胡…（最多 30 秒，逾時電腦代決）</span>' +
+      (isTenpaiLocked(hs)
+        ? '<span class="hint">聽牌鎖定中</span>'
+        : canLockTenpai(hs)
+          ? '<button class="act tenpai" data-act="tenpai-lock">聽牌鎖定</button>'
+          : '') + '</div>';
   if (ui.pending && ui.pending.kind === 'claim'){
     const p = ui.pending;
+    const locked = isTenpaiLocked(hs);
+    if (locked && p.confirmBreak){
+      const label = p.confirmBreak === 'pong' ? '碰' : '槓';
+      return '<div id="actions"><span class="hint"><b>注意：' + label +
+        '後會變成沒聽</b>，聽牌鎖定會解除。確定要' + label + '嗎？</span>' +
+        '<button class="act ' + (p.confirmBreak === 'pong' ? 'pong' : 'kong') +
+        '" data-act="claim-' + p.confirmBreak + '">確定' + label +
+        '（變成沒聽）</button>' +
+        '<button class="act pass" data-act="claim-break-cancel">' +
+        '取消，維持聽牌鎖定</button>' +
+        '<span id="timerText"></span></div>';
+    }
+    if (locked)
+      html += '<span class="hint">聽牌鎖定中：有碰／槓機會，要碰／槓嗎？' +
+        '（吃牌不提供）</span>';
     if (p.opts.hu) html += '<button class="act hu" data-act="claim-hu">胡</button>';
     if (!p.onlyHu){
       // 手上有三張：碰、槓兩個選項同時出現，玩家自己選，不強制槓
-      if (p.opts.pong) html += '<button class="act pong" data-act="claim-pong">碰</button>';
-      if (p.opts.kong) html += '<button class="act kong" data-act="claim-kong">槓</button>';
-      p.opts.chows.forEach((combo, i) => {
+      const s0 = G.seats[hs];
+      if (p.opts.pong)
+        html += '<button class="act pong" data-act="claim-pong">碰' +
+          (locked ? (pongKeepsTenpaiHand(s0.hand, s0.melds.length, p.tile)
+            ? '（仍聽牌）' : '（會變成沒聽）') : '') + '</button>';
+      if (p.opts.kong)
+        html += '<button class="act kong" data-act="claim-kong">槓' +
+          (locked ? (kongClaimKeepsTenpaiHand(s0.hand, s0.melds.length, p.tile)
+            ? '（仍聽牌）' : '（會變成沒聽）') : '') + '</button>';
+      if (!locked) p.opts.chows.forEach((combo, i) => {
         const tiles = combo.tiles.concat([p.tile]).sort((a,b) => a-b);
         html += '<button class="act chow" data-act="claim-chow" data-idx="' + i + '">吃 ' +
           tiles.map(t => tileFace(t, '')).join('') + '</button>';
       });
     }
-    html += '<button class="act pass" data-act="claim-pass">過</button>';
+    html += '<button class="act pass" data-act="claim-pass">' +
+      (locked ? '過（維持聽牌鎖定）' : '過') + '</button>';
     html += '<span id="timerText"></span>';
     return '<div id="actions">' + html + '</div>';
   }
@@ -2815,27 +3130,76 @@ function actionsHTML(){
         '</span>' +
         (online.active
           ? '<button class="act discard" data-act="takeback">接手自己打</button>'
-          : '') + '</div>';
+          : '') +
+        (isTenpaiLocked(hs)
+          ? '<span class="hint">聽牌鎖定中：摸什麼打什麼</span>'
+          : isTenpaiHand(G.seats[hs].hand, G.seats[hs].melds.length)
+            ? '<button class="act tenpai" data-act="tenpai-lock">聽牌鎖定</button>'
+            : '') + '</div>';
     }
     const s = G.seats[hs];
     const ctx = G.turnCtx || {};
-    if (ctx.canTsumo && canWinWith(s.hand, s.melds.length, null))
+    const locked = isTenpaiLocked(hs);
+    if (locked && ui.confirmKongBreak){
+      return '<div id="actions"><span class="hint"><b>注意：槓後會變成沒聽</b>，' +
+        '聽牌鎖定會解除。確定要槓嗎？</span>' +
+        '<button class="act kong" data-act="kong" data-kind="' +
+        ui.confirmKongBreak.kind + '" data-tile="' + ui.confirmKongBreak.tile +
+        '">確定槓（變成沒聽）</button>' +
+        '<button class="act pass" data-act="kong-break-cancel">' +
+        '取消，維持聽牌鎖定（自動打出摸到的牌）</button>' +
+        '<span id="timerText"></span></div>';
+    }
+    if (ctx.canTsumo && canWinWith(s.hand, s.melds.length, null)){
       html += '<button class="act hu" data-act="tsumo">自摸</button>';
+      if (locked && s.drawn != null)
+        html += '<button class="act pass" data-act="tenpai-pass-tsumo">' +
+          '過（自動打出摸到的 ' + tileName(s.drawn) + '）</button>';
+    }
     if (ctx.canTsumo && !ui.noKong){
       // 摸到第四張（暗槓）／摸到碰過的牌（加槓）：可以槓，也可以不槓直接打
       const kongs = kongOptions(hs);
+      if (locked && kongs.length)
+        html += '<span class="hint">聽牌鎖定中：有槓機會，要槓嗎？</span>';
       for (const k of kongs){
         html += '<button class="act kong" data-act="kong" data-kind="' + k.kind +
           '" data-tile="' + k.tile + '">' + (k.kind === 'concealed' ? '暗槓 ' : '加槓 ') +
-          tileFace(k.tile, '') + '</button>';
+          tileFace(k.tile, '') +
+          (locked ? (ownKongKeepsTenpaiHand(s.hand, s.melds.length, k.kind, k.tile)
+            ? '（仍聽牌）' : '（會變成沒聽）') : '') + '</button>';
       }
       if (kongs.length)
-        html += '<button class="act pass" data-act="no-kong">不槓，直接打牌</button>';
+        html += '<button class="act pass" data-act="no-kong">' +
+          (locked ? '不槓，自動打出摸到的牌' : '不槓，直接打牌') + '</button>';
     }
-    if (ui.selected != null)
-      html += '<button class="act discard" data-act="discard">打出 ' + tileName(ui.selected) + '</button>';
+    if (locked && ctx.canTsumo){
+      html += '<span class="hint">聽牌鎖定：摸什麼打什麼' +
+        (s.drawn != null ? '（摸到 ' + tileName(s.drawn) + '）' : '') + '</span>';
+    } else if (locked){
+      // 碰後仍聽牌：只能打保持聽牌的牌
+      const keeps = tenpaiDiscardTiles(hs);
+      html += '<span class="hint">聽牌鎖定：選一張保持聽牌的牌打（' +
+        keeps.map(tileName).join('、') + '）</span>';
+      if (ui.selected != null && keeps.includes(ui.selected))
+        html += '<button class="act discard" data-act="discard">打出 ' +
+          tileName(ui.selected) + '</button>';
+    } else {
+      if (ui.selected != null)
+        html += '<button class="act discard" data-act="discard">打出 ' + tileName(ui.selected) + '</button>';
+      if (canLockTenpai(hs))
+        html += '<button class="act tenpai" data-act="tenpai-lock">' +
+          '聽牌鎖定（打 ' + tileName(ui.selected != null ? ui.selected : s.drawn) +
+          '）</button>';
+    }
     html += '<span id="timerText"></span>';
     return '<div id="actions">' + html + '</div>';
+  }
+  if ((G.phase === 'discard' || G.phase === 'claim') &&
+      isTenpaiHand(G.seats[hs].hand, G.seats[hs].melds.length)){
+    return '<div id="actions">' + (isTenpaiLocked(hs)
+      ? '<span class="hint">聽牌鎖定中：摸什麼打什麼（碰／槓會先問）</span>'
+      : '<button class="act tenpai" data-act="tenpai-lock">聽牌鎖定</button>' +
+        '<span class="hint">鎖定後不換牌，摸什麼打什麼</span>') + '</div>';
   }
   return '<div id="actions"></div>';
 }
@@ -2965,7 +3329,8 @@ function showStartOverlay(){
     '回來按「接手自己打」即可。入座／看大廳會先檢查桌上真人心跳，' +
     '逾 90 秒無心跳的殘留座位立刻標離線轉電腦；同身分換裝置回來直接接管舊座位，' +
     '不會一直看到自己還在桌上。舊局殘留且桌主離線時，新人可接管進大廳開新局。' +
-    '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置（下方管理員區），其他人不能重置。</p>' +
+    '四個座位都代打／離線、無真人在線時，牌局暫停並顯示「無真人在線，牌局暫停」，電腦不再自己打下去；真人入座可繼續這一局或開新局。' +
+    '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置與強制清舊桌（下方管理員區），其他人不能重置或清桌。</p>' +
     '<div class="onlineBox" id="lobbyBox">' + lobbyHTML() + '</div>' +
     '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
       '線上大廳入座（真人一起玩）</button>' +
@@ -2982,7 +3347,12 @@ function showStartOverlay(){
         '累計輸贏／局數／胡牌統計歸零；過去的結算紀錄<b>保留不刪</b>，' +
         '重置本身會在紀錄裡寫一筆「管理員重置」留痕。' +
         '單機練習點數（頭像下顯示的這台裝置點數）不受影響。按下去會先列出目前所有人點數，二次確認才執行。</p>' +
-        '<button class="dangerbtn" data-ov="admin-reset">管理員：所有人點數重置回一萬</button></div>'
+        '<button class="dangerbtn" data-ov="admin-reset">管理員：所有人點數重置回一萬</button>' +
+        '<p class="small"><b>強制清舊桌</b>：不管心跳、牌局進行中或等待名單，' +
+        '一律清除牌桌殘留狀態（座位／等待／進行中局不結算），回到空大廳，' +
+        '不保留任何殘留；各人點數與過去紀錄保留，清桌本身寫一筆紀錄留痕。' +
+        '二次確認才執行。</p>' +
+        '<button class="dangerbtn" data-ov="admin-clear">管理員：強制清舊桌（回空大廳）</button></div>'
       : '') +
     '<div class="modeSection"><h3>單機練習</h3>' +
     '<p class="small">不用等家人，自己一人練習；點數只存這台裝置，' +
@@ -3001,10 +3371,11 @@ function cancelDiceAuto(){
 function scheduleDiceAuto(){
   cancelDiceAuto();
   if (!continuousMode() || !G || G.phase !== 'dice' || !ui.diceReady) return;
+  if (onlineDrivingBlocked()) return;
   if (online.active && !online.isHost) return;
   ui.diceAutoTimer = setTimeout(() => {
     ui.diceAutoTimer = null;
-    if (continuousMode() && G.phase === 'dice' && ui.diceDone){
+    if (!onlineDrivingBlocked() && continuousMode() && G.phase === 'dice' && ui.diceDone){
       const f = ui.diceDone; ui.diceDone = null; ui.diceReady = false;
       hideOverlay(); f();
     }
@@ -3233,20 +3604,27 @@ function showHistoryOverlay(fromFilter){
     : '';
   const recordsHTML = records.length
     ? '<div class="recList">' + shownRecords.map(r => {
-        const isReset = r.type === 'reset' || !!r.resetBy;
-        const title = isReset
+        const isClear = r.type === 'clear';
+        const isReset = !isClear && (r.type === 'reset' || !!r.resetBy);
+        const title = isClear
+          ? '管理員強制清舊桌：回空大廳'
+          : isReset
           ? '管理員重置：所有人點數回 10,000'
           : r.winner
             ? escHTML(r.winner) + ' ' + escHTML(r.type) + ' · ' + r.tai + ' 台'
             : '流局';
-        const items = isReset
+        const items = isClear
+          ? '由' + escHTML(r.resetBy || r.dealer || '管理員') +
+            '強制清舊桌：座位、等待名單與進行中局一律清除（該局不結算），' +
+            '回到空大廳；各人點數與過去紀錄保留。'
+          : isReset
           ? '由' + escHTML(r.resetBy || r.dealer || '管理員') +
             '重置：所有人線上點數回 10,000、累計輸贏歸零；過去結算紀錄保留。' +
             '下方數字是每人重置前後的點數變化。'
           : r.items.length
             ? r.items.map(i => escHTML(i[0]) + ' ' + i[1] + ' 台').join('、')
             : (r.winner ? '無台（只收底）' : '無輸贏');
-        const meta = isReset
+        const meta = (isReset || isClear)
           ? '線上 server 管理員操作'
           : '第 ' + r.hand + ' 局 · ' + (r.windLabel || (r.wind + '風圈')) + ' · 莊家 ' +
             escHTML(r.dealer) + ' · 底 ' + r.base + '／每台 ' + r.perTai +
@@ -3254,6 +3632,7 @@ function showHistoryOverlay(fromFilter){
         return '<div class="rec"><div class="recHead">' +
           '<span class="recTitle">' + title +
           (isReset ? ' <span class="badgeReset">重置</span>' : '') +
+          (isClear ? ' <span class="badgeReset">清桌</span>' : '') +
           (r.sub.length ? ' <span class="badgeSub">代打局</span>' : '') + '</span>' +
           '<span class="recTime">' + fmtRecordTime(r.t) + '</span></div>' +
           '<div class="recItems">' + items + '<br>' + meta +
@@ -3346,13 +3725,16 @@ function showRulesOverlay(){
     '<li>線上牌桌是家人信任制（同四川省公開成績）：知道網址的人能選身分入座，懂程式的人看得到牌桌資料（含手牌）、也能直接改 server 資料，所以遊戲介面雖只有逸民身分有管理員重置按鈕（重置會寫入紀錄留痕），仍請不要把網址傳給陌生人；要真正防陌生人改點數，需改成登入驗證＋server 驗證的版本。</li>' +
     '<li>點數與紀錄存在 Firebase server 中控，換裝置接得上；代打、逾時、離開後電腦接手，輸贏都照算本人，防逃帳。</li>' +
     '<li>強制離線斷開（沒託管也一樣）：出牌與吃碰槓胡／搶槓決定都限 30 秒，畫面倒數，逾時電腦代打／代決這一步，本人下一回合仍可自己打；連續逾時 3 次，或 90 秒無心跳（關掉／切走頁面），判定離線：座位轉電腦代打（輸贏照算本人），大廳與座位顯示「離線·電腦代打」，在大廳等待的人離線會移出等待名單。回來後按「接手自己打」（或上方「代打：關」）就自己打，連續逾時歸零。入座與看大廳時會先檢查所有真人座位心跳，逾 90 秒無心跳的殘留座位（舊裝置留下的）立刻標離線轉電腦、等待殘留移出名單，同身分新裝置入座直接接管舊座位，不會永久佔桌；桌主離線時其他真人會接手桌主驅動牌局；牌局打一半的殘留桌若桌主離線逾時，新入座的人可選擇接管進大廳開新局（點數保留、舊局不結算）。</li>' +
+    '<li>無真人在線＝牌局暫停：四個座位都代打／離線（按離開轉電腦代打、或 90 秒無心跳判定離線）、大廳也沒有在線等待的真人時，牌局停在目前進度，電腦不再自己打下去浪費額度，大廳與牌桌顯示「無真人在線，牌局暫停」，不再假裝進行中；桌主離線、無人驅動時也一樣。代打但人還在線（心跳正常）照常連續代打。真人回來入座可選「入座繼續這一局」（接手座位當桌主，其他座位電腦補）或「進大廳開新局」（舊局不結算）。</li>' +
+    '<li>管理員強制清舊桌（只有逸民）：首頁管理員區或線上牌桌狀態面板，按下去二次確認，不管心跳、牌局進行中或等待名單，一律清除牌桌殘留狀態（座位／等待／進行中局不結算／桌主／心跳殘留），回到空大廳，不保留任何殘留；各人點數與過去紀錄保留，清桌本身寫一筆紀錄留痕。</li>' +
     '<li>省 Firebase 額度：只同步單一牌桌文件，等別人時每 2.5 秒讀 1 筆，自己回合與頁面隱藏時完全停輪詢；大廳每 3 秒讀 1 筆、隱藏停；每步動作合併寫入同一文件，結算才寫紀錄。心跳每 30 秒只合併寫一筆時間戳（有出牌寫入就跳過、不額外讀），桌主只在有人疑似離線時才查他的心跳。預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；免費額度每天讀 50,000／寫 20,000，家人玩綽綽有餘。上方「線上」可看本次實際讀寫筆數。</li></ul>' +
     '<h3>操作</h3><ul>' +
     '<li>點選牌再點一次（或按「打出」）出牌；紅色「聽」表示打該張就聽牌，下方會顯示聽哪些牌、剩幾張。</li>' +
     '<li>「建議」開啟時，碰／吃／摸牌後輪到你打牌，會標示建議打的最無用牌並說明理由（依向聽、進張、孤張與安全程度評估，只用你的手牌與公開資訊）；上方「建議」開關可關閉。</li>' +
+    '<li>聽牌鎖定：聽牌時按「聽牌鎖定」（自己回合也可打掉聽牌張同時鎖定），手牌鎖定不換牌，之後摸什麼打什麼、自動打出摸到的牌；可自摸時先問自摸。有碰／槓機會時會先問要不要，吃牌不提供；碰／槓後若會變成沒聽牌，會明確提醒「碰／槓後會變成沒聽」再確認，確認才解除鎖定，取消就維持鎖定。碰／槓後仍聽牌時鎖定繼續，碰後只能打保持聽牌的牌。鎖定到本局結束為止，不能中途解鎖換牌；代打／離線時電腦也遵守鎖定。</li>' +
     '<li>「代打」開啟後電腦連續代打跨局：結算看完自動開下一局，一直打到你按停、或打完北風北（一將結束）自動停；中途按停就把操作還給你。也可以設定出牌時限，逾時自動代打這一手。代打照樣算你的錢。</li>' +
     '<li>「觀戰」模式四個電腦自動對打，可以暫停、加速（速度選「極快」），攤牌可開關。</li>' +
-    '<li>離開與存檔：上方紅色「離開」隨時可按，確認後回首頁。每局結算後點數與紀錄立即存檔（本機），離開、斷線或關掉重開都保留，首頁會顯示目前點數，下次帶著繼續打。打到一半按離開，電腦會代打完這一局並結算存檔再回首頁，輸贏照算你的錢（防快輸時離開逃帳）；直接關掉或斷線，未打完的一局不結算作廢，已存的錢不變。整局觀戰不算你的錢，離開時該局不結算。單機存檔在這台裝置的瀏覽器裡，換裝置不會跟著走；線上點數與紀錄由 server 保存。重置只有逸民身分在首頁管理員區能做：所有人線上點數回 10,000、累計歸零，過去結算紀錄保留並寫入一筆重置紀錄；其他玩家不能把線上（或單機）點數洗掉重來。</li>' +
+    '<li>離開與存檔：上方紅色「離開」隨時可按，確認後回首頁。每局結算後點數與紀錄立即存檔（本機），離開、斷線或關掉重開都保留，首頁會顯示目前點數，下次帶著繼續打。打到一半按離開，電腦會代打完這一局並結算存檔再回首頁，輸贏照算你的錢（防快輸時離開逃帳）；直接關掉或斷線，未打完的一局不結算作廢，已存的錢不變。整局觀戰不算你的錢，離開時該局不結算。單機存檔在這台裝置的瀏覽器裡，換裝置不會跟著走；線上點數與紀錄由 server 保存。重置與強制清舊桌只有逸民身分能做（首頁管理員區，二次確認）：重置是所有人線上點數回 10,000、累計歸零；強制清舊桌是清掉牌桌殘留回空大廳、點數不變。兩者都保留過去結算紀錄並寫一筆紀錄留痕；其他玩家不能把線上（或單機）點數洗掉重來、也不能清桌。</li>' +
     '<li>公平驗證：每局有種子碼與牌牆驗證碼，「動作紀錄」可查每一步與牌牆順序（觀戰或局末公開），「重播本局」用同種子重打完全相同。</li>' +
     '<li>使用紀錄：上方「紀錄」可看每人累計輸贏與最近 ' + HISTORY_LIMIT + ' 局結算明細（時間、贏家、台數明細、四人輸贏），結算後立即存檔，離開或關掉重開都還在。只存結算摘要、不存每步動作，明細超過 ' + HISTORY_LIMIT + ' 局自動刪最舊，累計彙總保留；不背景刷新。紀錄畫面一次只載入 50 局，按「往前看更多」每次再載 50 局、最多 300 局。估算一天 100 局、開紀錄 10 次只看第一頁，約寫入 500 筆、讀取約 640 筆；每次都載滿 300 局，讀取約 3,140 筆。</li>' +
     '<li>代打記帳：找電腦代打還是要算錢。代打／逾時代打／中途切觀戰，電腦替你打的那一局標記「代打局」，但輸贏照樣記你本人——快輸時切成代打也躲不掉。只有開局就是觀戰模式、整局四個電腦對打且你沒下場，才不算你的錢（記「本人·觀戰帳戶」）；觀戰中途接手下場，該局就改算本人。</li>' +
@@ -3534,6 +3916,9 @@ function goHome(summary){
 function humanDiscardSelected(){
   const hs = humanSeat();
   if (G.phase !== 'discard' || G.turn !== hs || isAutoSeat(hs)) return;
+  if (isTenpaiLocked(hs) && G.turnCtx && G.turnCtx.canTsumo) return;
+  if (isTenpaiLocked(hs) && ui.selected != null &&
+      !tenpaiDiscardTiles(hs).includes(ui.selected)) return;
   if (ui.selected == null) return;
   doDiscard(hs, ui.selected);
 }
@@ -3807,6 +4192,7 @@ function onlineSnapshot(){
     message: G.message, pendingNext: G.pendingNext,
     handSerial: G.handSerial, matchOver: G.matchOver,
     substitute: G.substitute, aiDecided: G.aiDecided,
+    tenpaiLock: G.tenpaiLock || [false,false,false,false],
     humanDecided: G.humanDecided, handSeed: G.handSeed,
     wallHash: G.wallHash, initialWall: G.initialWall,
     actionLog: G.actionLog.slice(-120), handSnapshot: G.handSnapshot,
@@ -3932,6 +4318,7 @@ function sanitizeSnapshot(snap){
     .filter(t => typeof t === 'string').map(t => t.slice(0, 160)).slice(-120);
   const bool4 = v => [0,1,2,3].map(i => !!(Array.isArray(v) && v[i]));
   snap.substitute = bool4(snap.substitute);
+  snap.tenpaiLock = bool4(snap.tenpaiLock);
   snap.aiDecided = bool4(snap.aiDecided);
   snap.humanDecided = bool4(snap.humanDecided);
   snap.turnCtx = snap.turnCtx && typeof snap.turnCtx === 'object' ? {
@@ -4145,6 +4532,7 @@ function adoptSnapshot(parsed){
   ng.discardCount = snap.discardCount || 0; ng.message = snap.message || '';
   ng.pendingNext = snap.pendingNext; ng.handSerial = snap.handSerial || 0;
   ng.matchOver = !!snap.matchOver; ng.substitute = snap.substitute || [false,false,false,false];
+  ng.tenpaiLock = snap.tenpaiLock || [false,false,false,false];
   ng.aiDecided = snap.aiDecided || [false,false,false,false];
   ng.humanDecided = snap.humanDecided || [false,false,false,false];
   ng.spectateHand = false; ng.handSeed = snap.handSeed;
@@ -4168,6 +4556,7 @@ function adoptSnapshot(parsed){
     hasDrawn: !!ss.hasDrawn,
   }));
   G = ng;
+  if (onlineTablePaused()) ng.message = ONLINE_PAUSED_MSG;
   // 身分狀態判定
   const mySeat = players.findIndex(p => p.controller === 'human');
   const myPending = (G.pendingJoins || []).find(j =>
@@ -4213,6 +4602,7 @@ function adoptSnapshot(parsed){
   if (scheduler.timer){ clearTimeout(scheduler.timer); scheduler.timer = null; }
   scheduler.current = null; scheduler.paused = false;
   ui.pending = null; ui.selected = null; ui.suggestionCache = null;
+  ui.confirmKongBreak = null; ui.noKong = false;
   clearHumanTimer();
   online.lastHash = onlineSnapshotHash(onlineSnapshot());
   online.baseMark = onlineBaseMark();
@@ -4266,6 +4656,14 @@ function onlineAfterAdopt(){
     return;
   }
   if (ui.onlineOverlayKind === 'waiting') ui.onlineOverlayKind = null;
+  if (onlineTablePaused() && G.phase !== 'over'){
+    // 無真人在線：不驅動電腦、不假裝進行中；結算畫面（over）照常顯示
+    cancelAutoNext();
+    clearHumanTimer();
+    if (!reading && ui.onlineOverlayKind !== 'panel') hideOverlay();
+    render();
+    return;
+  }
   if (G.phase === 'dice' && G.diceRolls){
     if (online.shownDiceId !== G.diceId && !reading){
       online.shownDiceId = G.diceId;
@@ -4276,6 +4674,13 @@ function onlineAfterAdopt(){
       });
       showDiceOverlay(rolls, () => {
         if (!online.isHost) return;
+        // 暫停後由新真人入座接手、座位身分已換：舊骰對不上就重新擲骰
+        const rollFaces = G.diceRolls.map(r => r.faceIndex).sort().join(',');
+        const seatFaces = G.seats.map(x => x.player.faceIndex).sort().join(',');
+        if (rollFaces !== seatFaces){
+          startDicePhase(); render(); onlineSyncSoon();
+          return;
+        }
         G.seats = rolls.map(r => emptySeat(r.player));
         G.dealerSeat = 0; G.streak = 0; G.roundWind = 0;
         G.handNo = 0; G.matchOver = false;
@@ -4303,7 +4708,7 @@ function onlineAfterAdopt(){
       if (settings.auto) onlineAutoRespondClaim();
       else onlineShowClaimPrompt();
     }
-    onlineResumeChecks(0);
+    onlineResumeChecks(Date.now() - (online.updatedAtMs || Date.now()));
     return;
   }
   if (G.phase === 'discard'){
@@ -4312,22 +4717,29 @@ function onlineAfterAdopt(){
       const sug = currentSuggestion();
       ui.selected = sug ? sug.tile : G.seats[hs].drawn;
       render();
+      // 聽牌鎖定回來／接手：摸什麼打什麼（可自摸／有槓先問）
+      if (isTenpaiLocked(hs) && G.turnCtx.canTsumo &&
+          G.seats[hs].drawn != null &&
+          !canWinWith(G.seats[hs].hand, G.seats[hs].melds.length, null) &&
+          !kongOptions(hs).length)
+        later(() => autoDiscardDrawn(hs), 650);
       startHumanTimer(() => handleTurnTimeout(hs),
                       (G.turnStartedAt || Date.now()) + ONLINE_TURN_LIMIT_MS);
     } else if (isAutoSeat(G.turn) && canDriveSeat(G.turn) && G.turnCtx){
       later(() => aiTurnAction(G.turn), settings.speed);
     }
   }
-  onlineResumeChecks(0);
+  onlineResumeChecks(Date.now() - (online.updatedAtMs || Date.now()));
 }
 
 /* ---------- 同步寫入（合併、去重、前置條件防衝突） ---------- */
 function onlineCanWrite(){
   return online.active && !online.kicked &&
+    (online.leavingWrite ||
     (online.isHost || G.seats.some(s => s.player.controller === 'human') ||
      online.pending ||
      (G.pendingJoins || []).concat(G.waiting || [])
-       .some(j => j.clientId === online.clientId));
+       .some(j => j.clientId === online.clientId)));
 }
 function onlineSyncSoon(){
   if (online.creating || !onlineCanWrite()) return;
@@ -4524,6 +4936,10 @@ function noteReturnFromHidden(){
     onlineWriteNow(true);
   }
   sendHeartbeat(false);
+  // 回到頁面：暫停／隱藏期間停住的驅動在這裡恢復
+  onlineAfterAdopt();
+  scheduleAutoNext();
+  scheduleDiceAuto();
 }
 /* 判定離線：座位轉電腦代打，輸贏照算本人；正輪到他／等他決定
    就立刻由電腦接手這一步，不卡牌局。 */
@@ -4535,6 +4951,16 @@ function markSeatOffline(seat, reason){
   if (isMidHand()) G.substitute[seat] = true;
   setMessage(pl.name + ' 離線（' + reason +
     '），座位轉電腦代打，輸贏照算本人；回來可接手');
+  if (onlineTablePaused()){
+    // 最後一位在線真人也離線：牌局暫停，不再由電腦自己打下去，
+    // 也不把桌主交給離線的人假裝進行中
+    online.isHost = false;
+    setMessage(ONLINE_PAUSED_MSG);
+    cancelAutoNext();
+    clearHumanTimer();
+    render(); onlineSyncSoon();
+    return;
+  }
   const c = G.onlineClaim;
   const hostSeat = G.seats.find(x => x.player.clientId &&
     x.player.clientId === online.hostClientId);
@@ -4632,6 +5058,8 @@ function applyPresence(face, clientId, ts){
       pl.timeouts = 0;
       setMessage(pl.name + ' 回來了：座位電腦代打中，本人可接手');
       render(); onlineSyncSoon();
+      onlineAfterAdopt();   // 真人回來：暫停的牌局恢復驅動
+      scheduleAutoNext();
     }
     return;
   }
@@ -4725,6 +5153,7 @@ function renderLobbyWaitBadge(){
   const el = document.getElementById('lobbyWaitBadge');
   if (!el) return;
   const parts = [];
+  if (onlineTablePaused()) parts.push('無真人在線，牌局暫停');
   if (online.active && G && G.phase !== 'idle'){
     for (const j of visibleJoins((G.pendingJoins || []).concat(G.waiting || [])))
       if (FAMILY[j.face])
@@ -4763,7 +5192,8 @@ async function lobbyWaitPoll(){
   online.lobbyWaitTimer = null;
   if (!online.active || document.hidden) return;
   try {
-    if (G.phase !== 'idle' && Date.now() >= online.quotaUntil &&
+    if (!onlineTablePaused() && G.phase !== 'idle' &&
+        Date.now() >= online.quotaUntil &&
         Date.now() - online.lastTableReadAt >= 5000){
       const parsed = parseTableDoc(await fsGetDoc(FS_TABLE));
       online.lastTableReadAt = Date.now();
@@ -4796,6 +5226,7 @@ function scheduleOnlinePoll(delay){
     return;
   if (onlineAwaitingMyInput()) return;        // 自己回合停輪詢
   const wait = delay != null ? delay
+    : onlineTablePaused() ? 15000   // 暫停中慢輪詢，真人回來 15 秒內同步
     : Date.now() < online.quotaUntil ? 30000
     : G.phase === 'over' || G.phase === 'idle' ? 5000
     : 2500;
@@ -4837,6 +5268,11 @@ function claimComplete(){
 }
 function onlineResumeChecks(ageMs){
   if (!online.active || online.kicked) return;
+  if (onlineDrivingBlocked()){
+    // 無真人在線／頁面隱藏：不接手桌主、不代決、不補摸，牌局就停在這裡
+    if (onlineTablePaused()) cancelAutoNext();
+    return;
+  }
   const age = ageMs || 0;
   maybeCheckPresence(age);
   if (!online.isHost && !online.spectator){
@@ -4862,6 +5298,16 @@ function onlineResumeChecks(ageMs){
   const c = G.onlineClaim;
   if (G.phase === 'claim' && c){
     if (claimComplete()){ finalizeOnlineClaim(false); return; }
+    // 等決定的座位都已離線／代打：電腦代決，不等滿 30 秒卡住
+    const stuck = c.needed.filter(seat => !c.responses[seat]);
+    if (stuck.length && stuck.every(seat => {
+      const pl = G.seats[seat].player;
+      return pl.controller === 'ai' || pl.offline || pl.auto;
+    })){
+      stuck.forEach(seat => fillClaimResponseAI(seat));
+      finalizeOnlineClaim(false);
+      return;
+    }
     if (Date.now() > c.deadline){ finalizeOnlineClaim(true); return; }
   }
   if (G.pendingDraw && age > 6000){
@@ -4897,6 +5343,13 @@ function onlineResumeChecks(ageMs){
 }
 async function onlineTakeoverHost(manual){
   if (!online.active || online.isHost) return;
+  if (onlineTablePaused()){
+    // 無真人在線時觀戰者不能接手桌主驅動電腦假裝進行中；
+    // 先入座（繼續這一局或開新局）才恢復
+    setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   online.hostClientId = online.clientId;
   online.isHost = true;
   setMessage('你已接手桌主，負責驅動電腦座位');
@@ -4919,11 +5372,17 @@ function claimTier(opts){
     : opts.chows.length ? 1 : 0;
 }
 function resolveClaimsOnline(discarder, tile){
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   G.phase = 'claim';
   const aiClaims = [], needed = [], autoSeats = [], optsBySeat = {};
   for (let i = 1; i <= 3; i++){
     const seat = (discarder + i) % 4;
     const opts = claimOptions(seat, discarder, tile);
+    if (isTenpaiLocked(seat)) opts.chows = [];   // 聽牌鎖定不吃牌換手牌
     optsBySeat[seat] = opts;
     const p = G.seats[seat].player;
     if (p.controller === 'ai'){
@@ -4995,6 +5454,7 @@ function fillClaimResponseAI(seat){
   }
 }
 function onlineAutoRespondClaim(){
+  if (onlineDrivingBlocked()) return;
   const c = G.onlineClaim;
   if (!c) return;
   const hs = G.seats.findIndex(s => s.player.controller === 'human');
@@ -5023,6 +5483,11 @@ function onlineMaybeFinalizeClaim(){
   else scheduleOnlinePoll(600);
 }
 function finalizeOnlineClaim(timedOut){
+  if (onlineDrivingBlocked()){
+    if (onlineTablePaused()) setMessage(ONLINE_PAUSED_MSG);
+    render();
+    return;
+  }
   const c = G.onlineClaim;
   if (!c) return;
   if (c.kind === 'rob'){
@@ -5438,7 +5903,12 @@ function makeOnlinePlayer(face, kind, clientId){
 /* 線上桌組成標籤：只有自己一位真人時明講「你＋3電腦（等真人加入）」，
    避免線上桌看起來像單機練習 */
 function onlineCompositionLabel(){
-  const humans = G.seats.filter(s => s.player.controller !== 'ai').length;
+  if (!onlineHasLiveHuman())
+    return G.phase === 'idle'
+      ? '線上桌：無真人在線（空大廳，等真人入座）'
+      : '線上桌：無真人在線，牌局暫停（真人入座後繼續或開新局）';
+  const humans = G.seats.filter(s => s.player.controller !== 'ai' &&
+    !s.player.offline).length;
   const ais = 4 - humans;
   const mine = G.seats.some(s => s.player.controller === 'human');
   if (humans === 1 && mine) return '線上桌：你＋3電腦（等真人加入）';
@@ -5489,6 +5959,13 @@ function showOnlineWaitingOverlay(){
       '按開始…</b></p>' +
       '<button class="bigbtn" data-ov="online-waiting-takeover">' +
       '桌主沒反應／離線？接手桌主並開局</button>';
+  else if (!onlineHasLiveHuman())
+    action = '<p><b>無真人在線，空大廳。</b>入座後你就是桌主，' +
+      '按開始打牌（空位電腦補）。</p>' +
+      '<button class="bigbtn" data-ov="online-join"' +
+      (ui.identity == null ? ' disabled' : '') + '>入座開局</button>' +
+      (ui.identity == null
+        ? '<p class="small">先回首頁選你是誰，才能入座。</p>' : '');
   else
     action = '<p><b>觀戰中，等桌上真人按開始…</b></p>';
   if (seated && settings.auto)
@@ -5528,6 +6005,29 @@ function showOnlineJoinChoiceOverlay(snap){
     '<button class="bigbtn" data-ov="online-join-fresh">等全新局（新一將）</button>' +
     '<button class="ghostbtn" data-ov="online-cancel">取消，回首頁</button>');
 }
+/* 無真人在線、牌局暫停：回來的人二選一——入座接手繼續這一局
+   （取代一個電腦／離線座位、當桌主驅動其他座位），或接管進
+   大廳開新局（舊局不結算）。不再讓人選「下一局加入」卻沒人
+   把這一局打完、永遠等不到下一局。 */
+function showPausedTableOverlay(snap){
+  const wind = WINDS[snap.roundWind || 0] + '風' + WINDS[snap.dealerSeat || 0];
+  const seats = snap.seats.map(ss =>
+    escHTML(ss.name) + '（' + (ss.kind === 'ai'
+      ? (ss.substituteFace ? '電腦代打' : '電腦')
+      : '真人·離線·電腦代打') + '）').join('、');
+  showOverlay('<h2>無真人在線，牌局暫停</h2>' +
+    '<p>這桌停在 <b>' + wind +
+    (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') +
+    '</b>，四個座位都代打／離線（' + seats +
+    '），沒有真人在線，電腦已停止自己打下去，不再假裝進行中。</p>' +
+    '<p><b>入座繼續這一局</b>：你接手一個座位並當桌主，其他座位電腦補／代打，' +
+    '牌局從暫停處繼續，輸贏照算各人。</p>' +
+    '<p><b>進大廳開新局</b>：舊局不結算，清空座位與等待名單，重新組局擲骰；' +
+    '各人點數與紀錄保留。</p>' +
+    '<button class="bigbtn" data-ov="online-join-resume">入座繼續這一局</button>' +
+    '<button class="bigbtn" data-ov="online-residual-takeover">進大廳開新局（舊局不結算）</button>' +
+    '<button class="ghostbtn" data-ov="online-cancel">取消，回首頁</button>');
+}
 /* 殘留桌：牌局打一半但桌主已離線逾時、牌桌文件也久沒更新，
    新人不用被舊局擋住，可接管殘留桌進大廳開新局（點數保留、
    未打完的舊局不結算、等待殘留清除）。 */
@@ -5558,8 +6058,10 @@ async function onlineTakeoverResidualTable(){
     if (!parsed) throw new Error('牌桌資料格式不正確');
     const snap = parsed.snap;
     const age = Date.now() - (parsed.updatedAt || 0);
-    if (snap.phase === 'idle' || age <= ONLINE_OFFLINE_MS){
-      // 有人回來了／已進大廳：照正常入座流程，不接管
+    if (snap.phase === 'idle' ||
+        (age <= ONLINE_OFFLINE_MS && !snapshotTablePaused(snap))){
+      // 有人回來了／已進大廳：照正常入座流程，不接管。
+      // 無真人在線的暫停桌不受時間限制：隨時可進大廳開新局
       onlineJoin(false);
       return;
     }
@@ -5688,6 +6190,12 @@ async function onlineJoin(spectate, takeover, joinChoice){
         }
       }
     }
+    // 無真人在線、牌局暫停：先選繼續這一局或進大廳開新局
+    if (!spectate && !takeover && !joinChoice && snapshotTablePaused(snap)){
+      online.active = false;
+      showPausedTableOverlay(snap);
+      return;
+    }
     // 牌局打一半：先讓加入的人選「下一局加入目前將」或「等全新局」
     if (!spectate && !takeover && !joinChoice && !snap.matchOver &&
         ['dice','deal','discard','claim','over'].includes(snap.phase)){
@@ -5760,7 +6268,38 @@ async function onlineJoin(spectate, takeover, joinChoice){
             Date.now() + 15000);
         setMessage('已接手「' + pl.name + '」的座位，繼續打');
       }
-      if (mySeat < 0 && joinChoice === 'fresh' &&
+      if (mySeat < 0 && joinChoice === 'resume'){
+        // 暫停桌入座接手：取代自己的電腦／離線座位（沒有就任一
+        // 電腦／離線座位），當桌主驅動，牌局從暫停處繼續
+        let seatIdx = faceSeatIdx >= 0 &&
+          (G.seats[faceSeatIdx].player.controller === 'ai' ||
+           G.seats[faceSeatIdx].player.offline) ? faceSeatIdx : -1;
+        if (seatIdx < 0)
+          seatIdx = G.seats.findIndex(x =>
+            x.player.controller === 'ai' || x.player.offline);
+        if (seatIdx >= 0){
+          G.seats[seatIdx].player =
+            makeOnlinePlayer(face, 'human', online.clientId);
+          G.pendingJoins = (G.pendingJoins || [])
+            .filter(j => j.clientId !== online.clientId && j.face !== face);
+          G.waiting = (G.waiting || [])
+            .filter(j => j.clientId !== online.clientId && j.face !== face);
+          online.pending = false; online.spectator = false;
+          online.spectatorIntent = false;
+          online.viewSeat = seatIdx; online.wasSeated = true;
+          online.hostClientId = online.clientId; online.isHost = true;
+          settings.auto = false;
+          mySeat = seatIdx;
+          if (G.phase === 'discard' && G.turn === seatIdx && G.turnCtx)
+            G.turnStartedAt = Date.now();   // 接手重新給 30 秒
+          if (G.onlineClaim && G.onlineClaim.needed.includes(seatIdx) &&
+              !G.onlineClaim.responses[seatIdx])
+            G.onlineClaim.deadline = Math.max(G.onlineClaim.deadline,
+              Date.now() + 15000);
+          setMessage(FAMILY[face].name +
+            ' 入座接手，牌局繼續（其他座位電腦補／代打）');
+        }
+      } else if (mySeat < 0 && joinChoice === 'fresh' &&
           G.phase !== 'idle' && !G.matchOver){
         G.pendingJoins = (G.pendingJoins || [])
           .filter(j => j.clientId !== online.clientId && j.face !== face);
@@ -5839,6 +6378,7 @@ async function onlineJoin(spectate, takeover, joinChoice){
     render();
     updateModeButtons();
     onlineAfterAdopt();
+    if (joinChoice === 'resume') onlineResumeChecks(99999);
     startHeartbeat();
     scheduleOnlinePoll();
   } catch (e) {
@@ -5914,9 +6454,14 @@ function onlineApplyPendingJoins(includeFresh){
 function lobbyPhaseLabel(snap){
   if (!snap) return '空桌';
   const wind = WINDS[snap.roundWind || 0] + '風' + WINDS[snap.dealerSeat || 0];
+  if (snapshotTablePaused(snap))
+    return '無真人在線，牌局暫停（' + wind +
+      (snap.handNo ? ' 第 ' + snap.handNo + ' 局' : '') + '）';
   if (snap.phase === 'dice') return '擲骰決定座位中';
   if (snap.phase === 'over') return wind + ' 已結算，等下一局';
-  if (snap.phase === 'idle') return '等待開局';
+  if (snap.phase === 'idle')
+    return snapshotHasLiveHuman(snap) ? '等待開局'
+      : '空大廳：無真人在線，等真人入座';
   return wind + ' 第 ' + (snap.handNo || 1) + ' 局進行中';
 }
 function lobbyUpdatedLabel(){
@@ -5965,6 +6510,13 @@ function lobbyHTML(){
     FAMILY[j.face].name + '（' + choiceLabel(j.choice || 'join', false) +
     (j.offline ? '·離線' : '') + '）');
   return head + '牌桌狀態：<b>' + lobbyPhaseLabel(snap) + '</b><br>' + seats +
+    (snapshotTablePaused(snap)
+      ? '<br><b>四個座位都代打／離線、無真人在線，牌局已暫停，' +
+        '電腦不再自己打下去。</b>按「線上大廳入座」可選入座繼續這一局，' +
+        '或進大廳開新局（舊局不結算）。'
+      : snap.phase === 'idle' && !snapshotHasLiveHuman(snap)
+        ? '<br><b>空大廳：無真人在線。</b>第一位入座的人當桌主，按開始開局。'
+        : '') +
     (pend.length || wait.length
       ? '<br>等待／準備一起玩：' + pend.concat(wait).join('、') : '') +
     (snap.freshMatchPending
@@ -5974,7 +6526,8 @@ function lobbyHTML(){
     '桌上的人可選跳出玩新局或等她加入舊局，桌主可開新局。' +
     '大廳每 3 秒更新一次（只讀 1 筆、隱藏停）；打牌中有人在大廳等待，畫面角落會顯示他的選擇，點提示可看大家的選擇並改選；每 5 秒檢查一次、隱藏停，牌局輪詢剛讀過就不額外讀。' +
     '出牌／決定限 30 秒，連續逾時 3 次或離線 90 秒轉電腦代打（輸贏照算本人）；' +
-    '看大廳／入座會先掃心跳，逾 90 秒無心跳的殘留真人座位立刻標離線，' +
+    '四個座位都代打／離線、無真人在線時牌局暫停，不再假裝進行中；' +
+    '真人入座可繼續這一局或開新局。看大廳／入座會先掃心跳，逾 90 秒無心跳的殘留真人座位立刻標離線，' +
     '同身分新裝置直接接管舊座位；殘留舊局桌主離線時，入座可接管開新局。</span>' +
     lobbyUpdatedLabel() +
     (online.lobbyLoading ? '<br><span class="small">更新中…</span>' : '');
@@ -6286,24 +6839,212 @@ async function doAdminReset(){
   }
 }
 
+/* ---------- 管理員強制清舊桌（只有逸民身分） ----------
+   不管心跳、牌局進行中、等待名單，一律清除牌桌殘留狀態：
+   座位（真人／代打／離線）、等待名單、進行中局（不結算）、
+   桌主、心跳殘留，回到空大廳，不保留任何殘留。
+   各人點數（players）與過去紀錄保留；清桌寫一筆 type:'clear'
+   紀錄留痕。二次確認才執行；寫入衝突就重讀再清一次（強制）。
+   用量：確認讀牌桌 1 筆；執行讀 players（≤13）＋牌桌、
+   寫牌桌 1 筆＋紀錄 1 筆＋心跳殘留最多刪 13 筆。 */
+let adminClearBusy = false;
+function emptyLobbySnapshot(oldSnap){
+  const faces = [];
+  if (oldSnap && Array.isArray(oldSnap.seats))
+    for (const ss of oldSnap.seats)
+      if (Number.isInteger(ss.faceIndex) && !faces.includes(ss.faceIndex))
+        faces.push(ss.faceIndex);
+  for (let f = 0; faces.length < 4 && f < FAMILY.length; f++)
+    if (!faces.includes(f)) faces.push(f);
+  const msg = '管理員已強制清舊桌：空大廳，點數與紀錄保留，' +
+    '入座後按開始開新局';
+  return {
+    v:1, hostClientId:null,
+    base: oldSnap ? oldSnap.base : settings.base,
+    perTai: oldSnap ? oldSnap.perTai : settings.perTai,
+    difficulty: oldSnap ? oldSnap.difficulty : settings.difficulty,
+    rngState:1, phase:'idle', dealerSeat:0, streak:0, roundWind:0,
+    handNo:0, wall:[], totalKongs:0, turn:0, turnCtx:null,
+    lastDiscard:null, discardCount:0, message:msg, pendingNext:null,
+    handSerial:0, matchOver:false,
+    substitute:[false,false,false,false],
+    tenpaiLock:[false,false,false,false],
+    aiDecided:[false,false,false,false],
+    humanDecided:[false,false,false,false],
+    handSeed:null, wallHash:null, initialWall:[], actionLog:[msg],
+    onlineClaim:null, pendingDraw:null, pendingJoins:[], waiting:[],
+    freshMatchPending:false, lastResult:null, lastEvent:null,
+    diceRolls:null, diceId:0, turnStartedAt:0,
+    recordCount: oldSnap ? (oldSnap.recordCount || 0) : 0,
+    seats: faces.slice(0, 4).map(face => ({
+      faceIndex:face, name:FAMILY[face].name, kind:'ai', clientId:null,
+      auto:false, choice:null, substituteFace:false, offline:false,
+      timeouts:0, lastSeen:0, score:totalsForFace(face).score, subScore:0,
+      personality:{ keepW:1, defense:1, aggression:.6 },
+      hand:[], melds:[], flowers:[], discards:[], drawn:null,
+      passPong:null, hasDrawn:false,
+    })),
+  };
+}
+function adminClearBack(){
+  if (online.active) stopOnline();
+  showStartOverlay();
+  refreshLobby(true);
+}
+async function showAdminClearConfirm(){
+  if (!isAdminIdentity() || adminClearBusy) return;
+  showOverlay('<h2>管理員強制清舊桌</h2>' +
+    '<p>連線中…正在讀目前牌桌狀態，請稍等。</p>');
+  try {
+    const doc = await fsGetDoc(FS_TABLE);
+    if (!doc){
+      showOverlay('<h2>已經是空桌</h2>' +
+        '<p>server 上目前沒有牌桌文件，沒有舊桌殘留要清。' +
+        '第一位入座的人會開新桌。</p>' +
+        '<button class="bigbtn" data-ov="admin-clear-cancel">回首頁</button>');
+      return;
+    }
+    const parsed = parseTableDoc(doc);
+    const snap = parsed ? parsed.snap : null;
+    const seatList = snap ? snap.seats.map(ss =>
+      escHTML(ss.name) + '（' + (ss.kind === 'ai'
+        ? (ss.substituteFace ? '電腦代打' : '電腦')
+        : '真人' + (ss.offline ? '·離線·電腦代打'
+            : ss.auto ? '·代打中' : '')) + '）').join('、') : '（資料格式異常）';
+    const joins = snap ? (snap.pendingJoins || []).concat(snap.waiting || [])
+      .map(j => escHTML(FAMILY[j.face].name)).join('、') : '';
+    showOverlay('<h2>管理員：強制清舊桌</h2>' +
+      '<p>目前牌桌狀態：<b>' +
+      escHTML(snap ? lobbyPhaseLabel(snap) : '資料格式異常') + '</b><br>' +
+      '座位：' + seatList +
+      (joins ? '<br>等待名單：' + joins : '') + '</p>' +
+      '<p>強制清舊桌會<b>不管心跳、牌局進行中或等待名單，一律清除</b>：' +
+      '座位、等待名單、進行中局（<b>不結算</b>）、桌主與心跳殘留全部清掉，' +
+      '回到<b>空大廳</b>，不保留任何殘留。正在桌上的人畫面會同步回空大廳。</p>' +
+      '<p>各人<b>點數與過去紀錄保留</b>，清桌本身會寫一筆「強制清舊桌」紀錄留痕。</p>' +
+      '<button class="dangerbtn" data-ov="admin-clear-step2">繼續（還要再確認一次）</button>' +
+      '<button class="ghostbtn" data-ov="admin-clear-cancel">取消</button>');
+  } catch (e) {
+    showOverlay('<h2>管理員強制清舊桌</h2>' + onlineErrorHTML(e) +
+      '<button class="bigbtn" data-ov="admin-clear-cancel">回首頁</button>');
+  }
+}
+function showAdminClearFinalConfirm(){
+  if (!isAdminIdentity() || adminClearBusy) return;
+  showOverlay('<h2>最後確認</h2>' +
+    '<p>真的要<b>強制清舊桌</b>嗎？所有舊桌狀態一律清掉（不管心跳、' +
+    '進行中、等待名單），進行中局不結算，回到空大廳，' +
+    '不保留任何殘留。這一步<b>不能復原</b>；' +
+    '點數與過去紀錄保留，並會寫入一筆清桌紀錄。</p>' +
+    '<button class="dangerbtn" data-ov="admin-clear-do">確定強制清舊桌</button>' +
+    '<button class="ghostbtn" data-ov="admin-clear-cancel">取消</button>');
+}
+async function doAdminForceClear(){
+  if (!isAdminIdentity() || adminClearBusy) return;
+  adminClearBusy = true;
+  showOverlay('<h2>管理員強制清舊桌</h2>' +
+    '<p>清桌中…正在寫入 server，請不要關閉畫面。</p>');
+  try {
+    try { await fetchPlayersTotals(); } catch (e) { /* 點數顯示用舊值，清桌照常 */ }
+    let clearedSnap = null, alreadyEmpty = false;
+    for (let attempt = 0; attempt < 3 && !clearedSnap; attempt++){
+      const doc = await fsGetDoc(FS_TABLE);
+      if (!doc){ alreadyEmpty = true; break; }
+      const parsed = parseTableDoc(doc);
+      const snap = emptyLobbySnapshot(parsed ? parsed.snap : null);
+      snap.recordCount = (snap.recordCount || 0) + 1;  // 含清桌紀錄一筆
+      try {
+        await fsPatchDoc(FS_TABLE, {
+          state: JSON.stringify(snap), seq: (doc.seq || 0) + 1,
+          updatedAt: new Date().toISOString(), host: '',
+        }, doc._updateTime, ['state', 'seq', 'updatedAt', 'host']);
+        clearedSnap = snap;
+      } catch (e) {
+        // 有人同時寫入：重讀後照樣強制清掉最新狀態，不保留殘留
+        if ((e.status === 412 || e.status === 409) && attempt < 2) continue;
+        throw e;
+      }
+    }
+    if (alreadyEmpty){
+      showOverlay('<h2>已經是空桌</h2>' +
+        '<p>server 上目前沒有牌桌文件，沒有舊桌殘留要清。</p>' +
+        '<button class="bigbtn" data-ov="admin-clear-cancel">回首頁</button>');
+      return;
+    }
+    // 心跳殘留一併清掉（best-effort：清不掉也不影響空大廳，
+    // 舊 clientId 的心跳沒有對應座位會被忽略）
+    for (let face = 0; face < FAMILY.length; face++){
+      try { await fsDeleteDoc(FS_TABLE + '/presence/' + face); }
+      catch (e) { /* 忽略，牌桌本體已清 */ }
+    }
+    // 寫入一筆清桌紀錄留痕（點數與過去紀錄保留）
+    const t = Date.now();
+    const entry = {
+      serial:t, t:t, hand:0, wind:'', windLabel:'強制清舊桌',
+      dealer:ADMIN_NAME, winner:null, winnerAccount:null, type:'clear',
+      payer:null, payerAccount:null, resetBy:ADMIN_NAME, tai:0,
+      items:[['管理員強制清舊桌：座位／等待／進行中局清除（不結算），點數與紀錄保留', 0]],
+      base:settings.base, perTai:settings.perTai,
+      sub:[], spectate:[], deltas:{}, balances:{},
+    };
+    try {
+      await fsCreateDoc(FS_TABLE + '/records', 'clear' + t, {
+        serial:t, t:new Date(t).toISOString(),
+        summary:JSON.stringify(entry),
+      });
+    } catch (e) {
+      if (e.status !== 409) throw e;
+    }
+    online.historyCache = null;
+    online.lobbySnapshot = clearedSnap;
+    online.lobbyLoaded = true;
+    online.lobbyError = null;
+    online.lobbyUpdatedAt = Date.now();
+    showOverlay('<h2>已強制清舊桌</h2>' +
+      '<p>舊桌狀態已全部清除（座位、等待名單、進行中局不結算、桌主與心跳殘留），' +
+      '回到<b>空大廳</b>。各人點數與過去紀錄保留，' +
+      '並已寫入一筆「強制清舊桌」紀錄留痕。' +
+      '第一位入座的人當桌主，按開始開新局。</p>' +
+      '<button class="bigbtn" data-ov="admin-clear-cancel">回首頁看大廳</button>');
+  } catch (e) {
+    showOverlay('<h2>管理員強制清舊桌</h2>' + onlineErrorHTML(e) +
+      '<p class="small">清桌可能未完成；再按一次強制清舊桌會把殘留清乾淨。</p>' +
+      '<button class="bigbtn" data-ov="admin-clear-cancel">回首頁</button>');
+  } finally {
+    adminClearBusy = false;
+  }
+}
+
 /* ---------- 離開／狀態面板 ---------- */
 function showOnlineLeaveConfirm(){
   const ov = document.getElementById('overlay');
   ui.prevOverlayHTML = ov.classList.contains('show') ? ov.innerHTML : null;
   const hs = G.seats.findIndex(s => s.player.controller === 'human');
+  const otherLive = G.seats.some(x => x.player.controller === 'remote' &&
+      !x.player.offline) ||
+    visibleJoins((G.pendingJoins || []).concat(G.waiting || []))
+      .some(j => j.clientId !== online.clientId && !j.offline);
   let body;
   if (online.spectator || online.kicked)
-    body = '<p>離開線上觀戰，牌局繼續進行，不算你的錢。</p>';
+    body = onlineTablePaused()
+      ? '<p>離開線上觀戰。牌局目前<b>無真人在線，暫停中</b>，不算你的錢。</p>'
+      : '<p>離開線上觀戰，牌局繼續進行，不算你的錢。</p>';
   else if (online.pending || myOnlineEntry())
     body = '<p>取消' + (myOnlineEntry() && myOnlineEntry().choice === 'fresh'
       ? '等全新局' : '下一局加入') + '，離開大廳等待名單。</p>';
   else if (G.phase === 'idle')
     body = '<p>還沒開打，離開大廳不會扣點；你的座位空出來，' +
       '點數與紀錄仍存在 server，之後選同一身分隨時回來入座。</p>';
+  else if (!otherLive)
+    body = '<p>你是<b>最後一位在線真人</b>。離開後四個座位都代打／離線，' +
+      '<b>牌局暫停</b>，電腦不會自己打下去浪費額度，也不會假裝進行中；' +
+      '這一局停在目前進度、不結算。你或家人回來入座可選繼續這一局或開新局。' +
+      '</p><p>你目前 <b>' + fmt(G.seats[hs].player.score) +
+      ' 點</b>（server 中控），點數與紀錄保留。</p>';
   else
     body = '<p>離開後你的座位改由<b>電腦代打</b>繼續這一局與之後的局，' +
       '輸贏照算你的錢並存 server（防逃帳）；你隨時選同一身分回來接手。' +
-      (online.isHost ? '<br>你是桌主，離開後桌主交給下一位真人。' : '') +
+      (online.isHost ? '<br>你是桌主，離開後桌主交給下一位在線真人。' : '') +
       '</p><p>你目前 <b>' + fmt(G.seats[hs].player.score) +
       ' 點</b>（server 中控）。</p>';
   showOverlay('<h2>離開線上牌桌？</h2>' + body +
@@ -6325,20 +7066,38 @@ async function confirmOnlineLeave(){
   G.waiting = (G.waiting || []).filter(j =>
     j.clientId !== online.clientId);
   if (online.isHost){
-    const next = G.seats.find(s => s.player.controller === 'remote' &&
-      s.player.clientId) ||
-      (G.pendingJoins[0] ? { player:{ clientId:G.pendingJoins[0].clientId } }
-        : G.waiting[0] ? { player:{ clientId:G.waiting[0].clientId } } : null);
-    online.hostClientId = next ? next.player.clientId : null;
+    // 桌主只交給在線真人；交給離線的人只會假裝進行中、沒人驅動
+    const nextSeat = G.seats.find(x => x.player.controller === 'remote' &&
+      x.player.clientId && !x.player.offline);
+    const nextJoin = visibleJoins(
+      (G.pendingJoins || []).concat(G.waiting || []))
+      .find(j => !j.offline);
+    online.hostClientId = nextSeat ? nextSeat.player.clientId
+      : nextJoin ? nextJoin.clientId : null;
     online.isHost = false;
+  }
+  const pausedNow = onlineTablePaused();
+  if (pausedNow){
+    // 最後一位真人離開：寫入暫停狀態，桌主清空，不再進行中
+    online.hostClientId = null;
+    online.isHost = false;
+    G.message = ONLINE_PAUSED_MSG;
+    cancelAutoNext();
   }
   const summary = G.phase === 'idle'
     ? '已離開線上大廳（還沒開打，沒有扣點）。點數與紀錄存在 server，選同一身分隨時回來入座。'
-    : '已離開線上牌桌。座位由電腦代打、輸贏照算本人，' +
-      '點數與紀錄存在 server，選同一身分隨時回來接手。';
+    : pausedNow
+      ? '已離開線上牌桌。你是最後一位在線真人，牌局已暫停（無真人在線），' +
+        '電腦不會自己打下去；回來入座可繼續這一局或開新局，點數與紀錄保留。'
+      : '已離開線上牌桌。座位由電腦代打、輸贏照算本人，' +
+        '點數與紀錄存在 server，選同一身分隨時回來接手。';
   if (!online.spectator || hs >= 0){
     online.kicked = false;
-    await onlineWriteNow(true);
+    // 座位已轉電腦、桌主已交出，仍要把離開／暫停狀態寫回 server，
+    // 否則 server 上還留著真人座位假裝進行中
+    online.leavingWrite = true;
+    try { await onlineWriteNow(true); }
+    finally { online.leavingWrite = false; }
   }
   goHome(summary);
 }
@@ -6377,6 +7136,10 @@ function showOnlinePanel(keepPrev){
       ? '<br>等待／準備一起玩：' + pend.concat(wait).join('、') : '') +
     '<br><span class="small">真人隨到隨打、空位電腦補；中途加入可選下一局加入目前將或等全新局，' +
     '桌上的人可選跳出玩新局或等她加入舊局，桌主可開新局。</span></div>' +
+    (onlineTablePaused()
+      ? '<div class="noteBox"><b>無真人在線，牌局暫停。</b>' +
+        '四個座位都代打／離線，電腦已停止自己打下去；' +
+        '真人入座後可繼續這一局或開新局。</div>' : '') +
     onlineChoiceSummaryHTML() + myChoiceButtonsHTML() +
     hostFreshButtonsHTML() +
     '<div class="noteBox"><b>強制離線斷開</b>：沒託管出牌／決定限 30 秒，' +
@@ -6387,11 +7150,14 @@ function showOnlinePanel(keepPrev){
     ' 筆、寫 ' + online.writes + ' 筆。<br>' +
     '省額度做法：只輪詢單一牌桌文件（等別人 2.5 秒／次、自己回合與頁面隱藏停、' +
     '狀態沒變不重繪），每步合併寫同一文件，結算才寫紀錄與點數；' +
-    '心跳 30 秒一次只寫時間戳（有出牌寫入就跳過）。' +
+    '心跳 30 秒一次只寫時間戳（有出牌寫入就跳過）；無真人在線牌局暫停時不驅動電腦、輪詢放慢到 15 秒。' +
     '預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；' +
     '免費額度每天讀 50,000／寫 20,000。</div>' +
     (!online.isHost && (!online.spectator || myOnlineEntry())
       ? '<button class="ghostbtn" data-ov="online-host-takeover">接手桌主（桌主沒反應時）</button>' : '') +
+    (isAdminIdentity()
+      ? '<button class="dangerbtn" data-ov="admin-clear">' +
+        '管理員：強制清舊桌（回空大廳）</button>' : '') +
     '<button class="bigbtn" data-ov="online-panel-close">關閉</button>');
 }
 function stopOnline(){
@@ -6521,11 +7287,39 @@ function bindUI(){
       setMyChoice(actBtn.getAttribute('data-act').replace('choice-', ''));
       return;
     }
+    if (actBtn && actBtn.getAttribute('data-act') === 'online-join-resume'){
+      onlineJoin(false, false, 'resume');
+      return;
+    }
+    if (actBtn && actBtn.getAttribute('data-act') === 'online-join-fresh-lobby'){
+      onlineTakeoverResidualTable();
+      return;
+    }
     if (actBtn && online.active && (online.spectator || online.pending || online.kicked)) return;
     if (actBtn){
       const act = actBtn.getAttribute('data-act');
       const hs = humanSeat();
       if (act === 'takeback'){ setAuto(false); setMessage('已接手自己打'); render(); return; }
+      if (act === 'tenpai-lock'){ lockTenpai(); return; }
+      if (act === 'tenpai-pass-tsumo'){
+        markHumanDecision(hs);
+        ui.noKong = true;
+        autoDiscardDrawn(hs);
+        return;
+      }
+      if (act === 'claim-break-cancel'){
+        if (ui.pending) ui.pending.confirmBreak = null;
+        setMessage('維持聽牌鎖定');
+        render();
+        return;
+      }
+      if (act === 'kong-break-cancel'){
+        ui.confirmKongBreak = null;
+        ui.noKong = true;
+        setMessage('維持聽牌鎖定：自動打出摸到的牌');
+        autoDiscardDrawn(hs);
+        return;
+      }
       if (act === 'discard'){ markHumanDecision(hs); humanDiscardSelected(); }
       else if (act === 'tsumo'){
         markHumanDecision(hs);
@@ -6537,16 +7331,37 @@ function bindUI(){
                     flags:{ kongWin:!!ctx.kongWin, lastTile:!!ctx.lastTile, tenhou:!!ctx.tenhou } });
       }
       else if (act === 'kong'){
+        const kind = actBtn.getAttribute('data-kind');
+        const ktile = parseInt(actBtn.getAttribute('data-tile'), 10);
+        if (isTenpaiLocked(hs) &&
+            !ownKongKeepsTenpaiHand(G.seats[hs].hand,
+              G.seats[hs].melds.length, kind, ktile) &&
+            !(ui.confirmKongBreak && ui.confirmKongBreak.kind === kind &&
+              ui.confirmKongBreak.tile === ktile)){
+          ui.confirmKongBreak = { kind:kind, tile:ktile };
+          setMessage('注意：槓後會變成沒聽，確定要槓嗎？');
+          render();
+          return;
+        }
         markHumanDecision(hs);
-        declareKong(hs, { kind:actBtn.getAttribute('data-kind'),
-                          tile:parseInt(actBtn.getAttribute('data-tile'), 10) });
+        if (isTenpaiLocked(hs) &&
+            !ownKongKeepsTenpaiHand(G.seats[hs].hand,
+              G.seats[hs].melds.length, kind, ktile))
+          breakTenpaiLock(hs, '槓');
+        ui.confirmKongBreak = null;
+        declareKong(hs, { kind:kind, tile:ktile });
       }
       else if (act === 'no-kong'){
-        // 不槓：收起槓按鈕，照常選牌打出（計時繼續）
         markHumanDecision(hs);
         ui.noKong = true;
-        setMessage('好，不槓，選一張打出');
-        render();
+        if (isTenpaiLocked(hs)){
+          setMessage('好，不槓，維持聽牌鎖定：自動打出摸到的牌');
+          autoDiscardDrawn(hs);
+        } else {
+          // 不槓：收起槓按鈕，照常選牌打出（計時繼續）
+          setMessage('好，不槓，選一張打出');
+          render();
+        }
       }
       else if (act === 'claim-hu') humanClaimChoice('hu');
       else if (act === 'claim-kong') humanClaimChoice('kong');
@@ -6562,6 +7377,18 @@ function bindUI(){
       const hs = humanSeat();
       if (G.phase !== 'discard' || G.turn !== hs || isAutoSeat(hs)) return;
       const tile = parseInt(tileBtn.getAttribute('data-tile'), 10);
+      if (isTenpaiLocked(hs)){
+        if (G.turnCtx && G.turnCtx.canTsumo){
+          setMessage('聽牌鎖定中：摸什麼打什麼，不能換牌');
+          render();
+          return;
+        }
+        if (!tenpaiDiscardTiles(hs).includes(tile)){
+          setMessage('聽牌鎖定中：只能打保持聽牌的牌');
+          render();
+          return;
+        }
+      }
       const forbidden = (G.turnCtx && G.turnCtx.forbidden) || [];
       if (forbidden.includes(tile) &&
           G.seats[hs].hand.some(t => !forbidden.includes(t))){
@@ -6593,9 +7420,14 @@ function bindUI(){
     else if (act === 'admin-reset-step2'){ showAdminResetFinalConfirm(); }
     else if (act === 'admin-reset-do'){ doAdminReset(); }
     else if (act === 'admin-reset-cancel'){ adminResetBefore = null; adminResetBack(); }
+    else if (act === 'admin-clear'){ showAdminClearConfirm(); }
+    else if (act === 'admin-clear-step2'){ showAdminClearFinalConfirm(); }
+    else if (act === 'admin-clear-do'){ doAdminForceClear(); }
+    else if (act === 'admin-clear-cancel'){ adminClearBack(); }
     else if (act === 'online-join'){ onlineJoin(false); }
     else if (act === 'online-join-next'){ onlineJoin(false, false, 'join'); }
     else if (act === 'online-join-fresh'){ onlineJoin(false, false, 'fresh'); }
+    else if (act === 'online-join-resume'){ onlineJoin(false, false, 'resume'); }
     else if (act === 'choice-stay'){ setMyChoice('stay'); }
     else if (act === 'choice-join'){ setMyChoice('join'); }
     else if (act === 'choice-fresh'){ setMyChoice('fresh'); }
@@ -6745,7 +7577,11 @@ if (typeof module !== 'undefined' && module.exports){
   module.exports = { tileName, countsFrom, decompositions, canWinWith, waitTiles,
                      shantenOf, shantenCounts, scoreHand, aiChooseDiscard,
                      recommendDiscard, onlineSnapshot, fsEncodeFields, fsDecodeDoc, parseTableDoc, lobbyHTML,
-                     choiceLabel, onlineApplyPendingJoins, sweepStaleSnapshot };
+                     choiceLabel, onlineApplyPendingJoins, sweepStaleSnapshot,
+                     snapshotHasLiveHuman, snapshotTablePaused, lobbyPhaseLabel,
+                     emptyLobbySnapshot, isTenpaiHand, discardKeepsTenpaiHand,
+                     pongKeepsTenpaiHand, kongClaimKeepsTenpaiHand,
+                     ownKongKeepsTenpaiHand };
 }
 </script>
 </body>
