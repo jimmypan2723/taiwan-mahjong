@@ -2725,20 +2725,50 @@ function sfx(name){
   setTimeout(tryPlay, 80);   // 部分瀏覽器 promise 先 resolve、state 後翻
 }
 /* ---------- 語音報牌／數台 ---------- */
-/* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」 */
-function spokenText(text){
-  return String(text).split('阿嬤').join('阿罵');
+/* 語音唸法修正：顯示名稱仍是「阿嬤」，唸的時候改唸「阿罵」。
+   整句連唸時「罵」容易被吃掉、聽起來不夠罵，所以把「阿」「罵」
+   分成兩段唸：「罵」放慢、拉高音調、加驚嘆，讓 má（去聲）唸滿唸清楚，
+   更接近台語阿嬤 a-má 的重音。 */
+function spokenSegments(text){
+  const parts = String(text).split('阿嬤');
+  if (parts.length === 1) return [{ text: parts[0], rate: 1.05, pitch: 1 }];
+  const segs = [];
+  parts.forEach((part, i) => {
+    if (i > 0){
+      segs.push({ text: '阿', rate: 0.9, pitch: 1 });
+      segs.push({ text: '罵！', rate: 0.7, pitch: 1.15 });
+    }
+    if (part) segs.push({ text: part, rate: 1.05, pitch: 1 });
+  });
+  return segs;
+}
+function pickZhTwVoice(){
+  try {
+    const vs = speechSynthesis.getVoices() || [];
+    return vs.find(v => /mei-jia|美佳/i.test(v.name))
+        || vs.find(v => /^zh[-_]TW/i.test(v.lang))
+        || vs.find(v => /^zh[-_]Hant/i.test(v.lang))
+        || null;
+  } catch (e) { return null; }
+}
+function enqueueSpoken(text, onDone){
+  const segs = spokenSegments(text);
+  const voice = pickZhTwVoice();
+  segs.forEach((seg, i) => {
+    const u = new SpeechSynthesisUtterance(seg.text);
+    u.lang = 'zh-TW'; u.rate = seg.rate; u.pitch = seg.pitch; u.volume = 1;
+    if (voice) u.voice = voice;
+    if (i === segs.length - 1 && onDone) u.onend = u.onerror = onDone;
+    speechSynthesis.speak(u);
+  });
 }
 function speak(text){
   if (!settings.voice || typeof speechSynthesis === 'undefined') return;
   try {
     speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(spokenText(text));
-    u.lang = 'zh-TW'; u.rate = 1.05;
     // 語音可能把 AudioContext 打入 interrupted：唸完立刻恢復，
     // 下一手出牌／摸牌音效才有聲音
-    u.onend = u.onerror = () => { if (settings.sound) ensureAudio(); };
-    speechSynthesis.speak(u);
+    enqueueSpoken(text, () => { if (settings.sound) ensureAudio(); });
   } catch (e) { /* 略過 */ }
 }
 function countTaiVoice(items, totalTai){
@@ -2748,11 +2778,8 @@ function countTaiVoice(items, totalTai){
     const lines = items.map(i => i.name + cnNum(i.tai) + '台');
     lines.push(items.length ? '共' + cnNum(totalTai) + '台' : '無台');
     lines.forEach((line, i) => {
-      const u = new SpeechSynthesisUtterance(spokenText(line));
-      u.lang = 'zh-TW'; u.rate = 1.0;
-      if (i === lines.length - 1)
-        u.onend = u.onerror = () => { if (settings.sound) ensureAudio(); };
-      speechSynthesis.speak(u);
+      enqueueSpoken(line, i === lines.length - 1
+        ? () => { if (settings.sound) ensureAudio(); } : null);
     });
   } catch (e) { /* 略過 */ }
 }
@@ -7233,7 +7260,7 @@ function bindUI(){
     e.currentTarget.textContent = '語音：' + (settings.voice ? '開' : '關');
     e.currentTarget.setAttribute('aria-pressed', String(settings.voice));
     if (!settings.voice) stopVoice();
-    else { unlockAudio(); speak('語音開啟'); }
+    else { unlockAudio(); speak('語音開啟，阿嬤'); }
   });
   $('spectateBtn').addEventListener('click', () => setSpectate(!settings.spectate));
   $('suggestBtn').addEventListener('click', e => {
