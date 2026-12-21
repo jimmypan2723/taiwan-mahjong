@@ -167,6 +167,20 @@ button{min-height:2.25rem}
 .htile.suggested.sel{box-shadow:0 0 0 2px var(--gold2),0 0 0 5px #2f6fd0,0 8px 16px rgba(0,0,0,.45)}
 .htile .sug{position:absolute;top:-8px;left:-5px;background:#2f6fd0;color:#fff;
   font-family:"Noto Sans TC",sans-serif;font-size:10px;font-weight:900;border-radius:999px;padding:1px 5px;z-index:2}
+/* 可以碰／槓時，手裡對應的牌上升並加紫框＋小標籤，一眼看出是哪幾張；
+   與選牌（金框上升）、建議（藍框）區分，疊加時框線並存、上升更多 */
+.htile.claim-lift{transform:translateY(-10px);z-index:1;
+  box-shadow:0 0 0 2.5px #9333ea,0 8px 16px rgba(0,0,0,.45)}
+.htile.claim-lift.sel{transform:translateY(-16px);
+  box-shadow:0 0 0 2px var(--gold2),0 0 0 5px #9333ea,0 10px 18px rgba(0,0,0,.45)}
+.htile.claim-lift.suggested{
+  box-shadow:0 0 0 2.5px #2f6fd0,0 0 0 5.5px #9333ea,0 8px 16px rgba(0,0,0,.45)}
+.htile.claim-lift.suggested.sel{
+  box-shadow:0 0 0 2px var(--gold2),0 0 0 4.5px #2f6fd0,0 0 0 7px #9333ea,0 10px 18px rgba(0,0,0,.45)}
+.htile .liftBadge{position:absolute;top:-9px;left:50%;transform:translateX(-50%);
+  background:#7c3aed;color:#fff;font-family:"Noto Sans TC",sans-serif;
+  font-size:10px;font-weight:900;border-radius:999px;padding:1px 6px;z-index:3;
+  white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,.4)}
 #statusLine .why{color:var(--muted);font-weight:500}
 #actions{display:flex;gap:8px;flex-wrap:wrap;justify-content:center;align-items:center;min-height:48px;padding:4px 0 2px}
 .act{border:0;border-radius:999px;padding:9px 22px;font-size:17px;font-weight:900;color:#fff;
@@ -249,6 +263,13 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
 .histFilter button{background:var(--panel2);border:1px solid rgba(255,255,255,.16);
   color:var(--ink);border-radius:999px;padding:4px 12px;font-size:13px;font-weight:700}
 .histFilter button.sel{background:var(--gold);border-color:var(--gold);color:#2a1c05}
+.histTabs{display:flex;gap:8px;justify-content:center;margin:10px 0 4px}
+.histTabs button{flex:1;max-width:220px;background:var(--panel2);
+  border:1px solid rgba(255,255,255,.2);color:var(--ink);border-radius:12px;
+  padding:9px 10px;font-size:15px;font-weight:900}
+.histTabs button.sel{background:var(--gold);border-color:var(--gold);color:#2a1c05}
+.badgeSolo{background:#0e7490;color:#fff;border-radius:999px;padding:1px 8px;
+  font-size:11px;font-weight:900;white-space:nowrap}
 .recList{text-align:left;display:flex;flex-direction:column;gap:8px;margin:10px 0}
 .rec{background:rgba(0,0,0,.25);border:1px solid rgba(255,255,255,.12);
   border-radius:12px;padding:9px 11px}
@@ -302,6 +323,8 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
   .htile{flex:0 0 calc((100% - 16px)/9);width:auto;height:56px;font-size:18px}
   .htile.drawn{margin-left:0;box-shadow:inset 0 0 0 2px rgba(217,164,65,.8)}
   .htile.sel{transform:translateY(-8px)}
+  .htile.claim-lift{transform:translateY(-10px)}
+  .htile.claim-lift.sel{transform:translateY(-14px)}
   .act{padding:9px 18px;font-size:16px}
   .hint{display:none}
   #actions{min-height:34px;padding:2px 0}
@@ -1148,7 +1171,8 @@ const settings = { base: 300, perTai: 100, speed: 750, timeLimit: 0,
                    suggest: true, difficulty: 'normal' };
 let G = null;
 const ui = { selected: null, pending: null, timerId: null, deadline: 0, overlay: null,
-             identity: null, suggestionCache: null, voiceSeq: 0, historyFilter: null,
+             identity: null, suggestionCache: null, voiceSeq: 0, historyFilter: null, historyTab: null, historyLoading: null,
+             historyError: null, historyCanReveal: false, historyHasNext: false,
              historyShown: 50, autoNextTimer: null, diceAutoTimer: null, diceReady: false,
              leaving: null, leaveSummary: null, diceInterval: null, diceRolls: null,
              timerCallback: null, hasSave: false, saveOk: true, noKong: false };
@@ -1173,7 +1197,15 @@ const online = { active:false, spectator:false, pending:false, kicked:false,
   heartbeatTimer:null, heartbeatInFlight:false, lastAliveWriteAt:0,
   presenceTs:{}, presenceClient:{}, presenceCheckedAt:{},
   presenceInFlight:{}, fastFinish:null, lobbyFastFinishAt:0 };
-let savedBalances = {};      // { 家人名字: 目前點數 }
+let savedBalances = {};      // { 家人名字: 目前點數 }（單機本機帳）
+/* 單機 server 帳（Firebase mahjong/solo，與線上 mahjong/table 分開）：
+   只記真人本人（電腦對手不動他們的單機帳、整局觀戰不上傳），
+   結算才寫、看紀錄才讀，無背景刷新。seeded：這台裝置已把該身分
+   本機累計帶上 server（或 server 已有該身分）；pending：尚未送達
+   server 的結算（存本機，下次結算／開紀錄時補送）；cache：紀錄頁
+   單機區讀到的 server 資料（60 秒內重開不重讀）。 */
+const soloSync = { seeded:{}, pending:[], bySerial:{},
+                   cache:null, cacheAt:0, error:null, flushPromise:null };
 let savedAt = null;          // 上次成功存檔時間（ms）
 let handSerialCounter = 0;   // 跨場次遞增，避免重開後紀錄 serial 撞號被誤判重複
 
@@ -2371,7 +2403,8 @@ function setMessage(msg){ G.message = msg; }
 /* 同種子重播本局：還原開局前點數／莊家／連莊，洗牌與電腦決策完全相同 */
 function replayHand(seed){
   if (!G.handSnapshot) return;
-  rollbackHistoryForReplay(G.handSerial);   // 已結算的本局紀錄先撤銷，重打後重新記
+  const rolled = rollbackHistoryForReplay(G.handSerial);   // 已結算的本局紀錄先撤銷，重打後重新記
+  if (rolled) queueSoloRollback(rolled);   // server 單機帳同步撤銷本局（重打結算再記）
   const snap = G.handSnapshot;
   G.token++;                       // 讓舊排程失效
   scheduler.queue.length = 0;
@@ -2396,8 +2429,8 @@ function replayHand(seed){
 
 /* =====================================================================
    點數帳本介面（Ledger）
-   單機版：本機記帳。線上版改由 server 中控記帳防作弊，client 只顯示；
-   屆時把 applyPayments / getScores 換成 server 請求即可，引擎不動。
+   單機版：本機記帳＋結算上傳 server 單機帳（mahjong/solo，只記真人
+   本人，大家看得到，與線上分開）。線上版由 server 中控記帳，client 只顯示。
    注意免費額度：不背景自動刷新全表，只在結算時寫入、需要時 bounded
    query 讀取並 cache（比照家人四川省 Firebase 成績的做法）。
    ===================================================================== */
@@ -2446,8 +2479,9 @@ const Ledger = {
    不因明細刪除而消失。只在使用者按「紀錄」時讀取，不背景刷新。
    線上版 server 依同一上限保存：摘要以 limit 300 bounded query 讀取，
    每局寫入 1 筆摘要＋4 筆彙總更新（同一 batch）。
-   目前單機版每局結算後立即存本機（localStorage，見下方 Save 段），
-   離開、斷線或關掉重開，點數與紀錄都還在；線上版改由 server 保存。
+   單機版每局結算後立即存本機（localStorage，見下方 Save 段），並
+   合併一次 commit 上傳 server 單機帳（見 queueSoloUpload）；離開、
+   斷線或關掉重開，點數與紀錄都還在，線上帳另存 mahjong/table。
    ===================================================================== */
 const HISTORY_LIMIT = 300;      // 明細最多保留 300 局
 const HISTORY_PAGE = 50;        // 紀錄畫面一次顯示／載入 50 局（分頁讀取）
@@ -2472,8 +2506,12 @@ function recordSettlement(result){
   G.seats.forEach((s, seat) => {
     balances[accountNameForSeat(seat)] = seatBalanceAfter(seat);
   });
+  const hs = G.seats.findIndex(s => s.player.controller === 'human');
   const entry = {
     serial: G.handSerial, t: Date.now(), hand: G.handNo,
+    // 單機真人本人（整局觀戰為 null，不上傳 server 單機帳）
+    soloPlayer: (!online.active && hs >= 0 && !isSpectateBillingSeat(hs))
+      ? G.seats[hs].player.name : null,
     wind: WINDS[G.roundWind], windLabel: handWindLabel(),
     dealer: G.seats[G.dealerSeat].player.name,
     winner: result.winner != null ? G.seats[result.winner].player.name : null,
@@ -2507,12 +2545,13 @@ function recordSettlement(result){
   }
   if (entry.payerAccount) historyTotalsFor(entry.payerAccount).dealIn++;
   saveGame(true);   // 結算完立即存檔：這一刻起離開/斷線/關掉，錢都在
+  queueSoloUpload(entry);   // 單機結算上傳 server 單機帳（合併一次 commit）
   return entry;
 }
 /* 重播已結算的本局：撤銷該筆紀錄與彙總，避免重複計算 */
 function rollbackHistoryForReplay(serial){
   const idx = History.records.findIndex(r => r.serial === serial);
-  if (idx < 0) return;
+  if (idx < 0) return null;
   const entry = History.records.splice(idx, 1)[0];
   for (const name of Object.keys(entry.deltas)){
     const tot = historyTotalsFor(name);
@@ -2525,6 +2564,7 @@ function rollbackHistoryForReplay(serial){
   }
   if (entry.payerAccount && History.totals[entry.payerAccount])
     History.totals[entry.payerAccount].dealIn--;
+  return entry;
 }
 function historyBytes(){
   const json = JSON.stringify(History.records);
@@ -2538,9 +2578,9 @@ function historyBytes(){
    都保留，下次進來首頁會顯示目前點數並帶著繼續打。
    未打完的一局不結算：主動按離開會先由電腦代打完該局結算再回首頁
    （防快輸時離開逃帳）；直接關掉/斷線則該局作廢、已存的錢不變。
-   存檔在這台裝置的瀏覽器裡，換裝置或清除瀏覽器資料不會跟著走；
-   線上版改由 server 中控保存（屆時把 saveGame/loadSave 換成
-   server 請求即可，結算與紀錄邏輯不動）。
+   本機存檔在這台裝置的瀏覽器裡；單機結算同時上傳 server 單機帳
+   供大家查看（本機帳仍是自己這台繼續打的依據），線上帳由
+   server 中控保存。
    ===================================================================== */
 const SAVE_KEY = 'tai-wan-ma-jiang-save-v1';
 function balanceForName(name){
@@ -2568,6 +2608,8 @@ function saveGame(capture){
       perTai: settings.perTai,
       handSerial: handSerialCounter,
       history: { records: History.records, totals: History.totals },
+      soloSeeded: soloSync.seeded,
+      soloPending: soloSync.pending.slice(-500),
     }));
     savedAt = Date.now();
     ui.hasSave = true;
@@ -2624,6 +2666,36 @@ function loadSave(){
         net: Math.round(t.net) || 0,
       };
     }
+  }
+  if (data.soloSeeded && typeof data.soloSeeded === 'object'){
+    for (const k of Object.keys(data.soloSeeded)){
+      const face = Number(k);
+      if (Number.isInteger(face) && face >= 0 && face < FAMILY.length &&
+          data.soloSeeded[k]) soloSync.seeded[face] = true;
+    }
+  }
+  if (Array.isArray(data.soloPending)){
+    const incOf = v => {
+      const o = {};
+      for (const f of ['net','hands','wins','tsumo','dealIn'])
+        o[f] = (v && typeof v[f] === 'number' && isFinite(v[f]))
+          ? Math.round(v[f]) : 0;
+      return o;
+    };
+    soloSync.pending = data.soloPending.filter(q => q &&
+      (q.kind === 'settle' || q.kind === 'rollback') &&
+      Number.isInteger(q.face) && q.face >= 0 && q.face < FAMILY.length &&
+      typeof q.recordId === 'string' && /^[\w-]+$/.test(q.recordId) &&
+      (q.kind === 'rollback' ||
+        (typeof q.summary === 'string' && q.summary.length < 10000)))
+      .slice(-500)
+      .map(q => ({ kind:q.kind, serial:q.serial, face:q.face,
+        name:FAMILY[q.face].name, inc:incOf(q.inc),
+        handInc:incOf(q.handInc), recordId:q.recordId,
+        t:typeof q.t === 'number' ? q.t : Date.now(),
+        summary:q.summary || null }));
+    for (const q of soloSync.pending)
+      if (q.kind === 'settle') soloSync.bySerial[q.serial] = q;
   }
   const maxSerial = History.records.reduce(
     (m, r) => Math.max(m, typeof r.serial === 'number' ? r.serial : 0), 0);
@@ -3095,6 +3167,27 @@ function tenpaiDiscardTiles(seat){
   }
   return out;
 }
+/* 可以碰／槓時要上升的手牌：回傳 {牌: 標籤}。
+   別人打出：碰＝手裡同牌全上升（2 張），可槓＝3 張全上升；
+   自己回合：暗槓 4 張／加槓 1 張上升。按過／不槓／取消後
+   ui.pending、ui.noKong、ui.confirmKongBreak 清掉即自動恢復原位。
+   單機與線上共用同一套 ui.pending／kongOptions，兩邊都生效。 */
+function claimLiftLabels(hs){
+  const labels = {};
+  if (!G || isAutoSeat(hs)) return labels;
+  if (ui.pending && ui.pending.kind === 'claim' && !ui.pending.onlyHu &&
+      (ui.pending.opts.pong || ui.pending.opts.kong)){
+    labels[ui.pending.tile] = ui.pending.opts.kong && ui.pending.opts.pong
+      ? '碰槓' : ui.pending.opts.kong ? '槓' : '碰';
+    return labels;
+  }
+  if (G.phase === 'discard' && G.turn === hs && G.turnCtx && G.turnCtx.canTsumo){
+    if (ui.confirmKongBreak) labels[ui.confirmKongBreak.tile] = '槓';
+    else if (!ui.noKong)
+      for (const k of kongOptions(hs)) labels[k.tile] = '槓';
+  }
+  return labels;
+}
 function humanHandHTML(){
   const hs = humanSeat();
   const s = G.seats[hs];
@@ -3108,6 +3201,8 @@ function humanHandHTML(){
   const sug = currentSuggestion();
   const suggestedTile = sug ? sug.tile : null;
   let sugBadged = false;
+  const liftLabels = claimLiftLabels(hs);
+  const liftBadged = new Set();
   const rest = s.hand.slice();
   let drawnTile = null;
   if (s.drawn != null){
@@ -3120,6 +3215,8 @@ function humanHandHTML(){
     if (ui.selected === t && G.phase === 'discard' && G.turn === hs) cls.push('sel');
     if (forbidden.includes(t)) cls.push('forbidden');
     if (t === suggestedTile) cls.push('suggested');
+    const liftLabel = liftLabels[t];
+    if (liftLabel) cls.push('claim-lift');
     const face = tileFace(t, '').replace('class="tile', 'class="tile');
     // tileFace 回傳 span，改成 button 內容：取出內層
     const inner = face.replace(/^<span class="[^"]*">/, '').replace(/<\/span>$/, '');
@@ -3131,11 +3228,17 @@ function humanHandHTML(){
       sugBadged = true;
       sugBadge = '<span class="sug">建議</span>';
     }
+    let liftBadge = '';
+    if (liftLabel && !liftBadged.has(t)){
+      liftBadged.add(t);
+      liftBadge = '<span class="liftBadge">' + liftLabel + '</span>';
+    }
     return '<button type="button" class="tile ' + suitCls + ' ' + cls.join(' ') +
       '" data-tile="' + t + '" aria-label="' + tileName(t) +
+      (liftLabel ? '（可以' + liftLabel + '）' : '') +
       (t === suggestedTile ? '（建議打出）' : '') + '">' + inner +
       (tenpaiSet.includes(t) ? '<span class="ten">聽</span>' : '') +
-      sugBadge + '</button>';
+      sugBadge + liftBadge + '</button>';
   };
   let html = rest.map(t => btn(t, false)).join('');
   if (drawnTile != null) html += btn(drawnTile, true);
@@ -3401,7 +3504,8 @@ function showStartOverlay(){
       ' 目前 <b>' + fmt(balanceForName(name)) + ' 點</b>' +
       (tot ? '（累計 ' + fmtSigned(tot.net) + '，共 ' + tot.hands + ' 局）' : '') +
       (savedAt ? '，上次存檔 ' + fmtRecordTime(savedAt) : '') +
-      '。<br>每局結算後立即存檔；按「離開」、斷線或關掉重開，點數與紀錄都還在，' +
+      '。<br>這是單機點數（與線上分開）；每局結算後立即存檔並上傳 server 單機帳，' +
+      '按「離開」、斷線或關掉重開，點數與紀錄都還在，' +
       '下次帶著目前點數繼續打。未打完的一局不結算（主動離開會先代打完該局結算）。</div>';
   } else {
     saveHTML = '<div class="noteBox">每局結算後會<b>自動存檔</b>（點數＋紀錄）：' +
@@ -3456,8 +3560,9 @@ function showStartOverlay(){
     '<button class="ghostbtn" data-ov="online-spectate">觀戰線上牌桌</button></div>' +
 
     '<div class="modeSection"><h3>單機練習</h3>' +
-    '<p class="small">不用等家人，自己一人練習；點數只存這台裝置，' +
-    '跟線上點數分開，不影響線上牌桌。</p>' +
+    '<p class="small">不用等家人，自己一人練習；結算後點數與紀錄會上傳 ' +
+    'server 單機帳，大家在「紀錄」頁的單機區都看得到，' +
+    '跟線上點數分開顯示，不影響線上牌桌。本機也同時存檔，離線打完下次自動補送。</p>' +
     '<button class="bigbtn" data-ov="start-dice"' + (ui.identity == null ? ' disabled' : '') + '>' +
       '單機練習（一人＋3電腦）</button>' +
     '<button class="ghostbtn" data-ov="spectate">單機觀戰：四電腦</button></div>' +
@@ -3665,27 +3770,49 @@ function fmtRecordTime(t){
 function deltaClass(n){ return n > 0 ? 'deltaPos' : n < 0 ? 'deltaNeg' : 'deltaZero'; }
 function showHistoryOverlay(fromFilter){
   const ov = document.getElementById('overlay');
-  const HIST = (online.active && online.historyCache) ? online.historyCache : History;
   if (!fromFilter){
     ui.prevOverlayHTML = ov.classList.contains('show') ? ov.innerHTML : null;
     ui.historyShown = HISTORY_PAGE;   // 每次打開先只顯示最近 50 局
+    if (!ui.historyTab) ui.historyTab = online.active ? 'online' : 'solo';
   }
+  const tab = ui.historyTab || 'solo';
+  const isSolo = tab === 'solo';
+  const cache = isSolo ? soloSync.cache : online.historyCache;
+  const loading = ui.historyLoading === tab;
+  const loadErr = ui.historyError && ui.historyError.tab === tab
+    ? ui.historyError.err : null;
+  /* 單機區連不上 server 時退回顯示這台裝置的本機紀錄（明講是本機）；
+     線上區連不上就明講，不拿單機資料冒充線上帳。 */
+  const useLocal = isSolo && !cache && !!loadErr;
+  const HIST = cache || (useLocal
+    ? { records:History.records, totals:History.totals, nextToken:null }
+    : { records:[], totals:{}, nextToken:null });
   const totals = Object.values(HIST.totals)
     .sort((a, b) => b.net - a.net || b.hands - a.hands);
   const filter = ui.historyFilter;
+  const scoreOf = tot => typeof tot.score === 'number' ? tot.score
+    : (useLocal && FAMILY.some(f => f.name === tot.name)
+        ? balanceForName(tot.name) : null);
   const summaryHTML = totals.length
-    ? '<table class="hist"><tr><th>玩家</th><th>累計輸贏</th><th>局</th>' +
+    ? '<table class="hist"><tr><th>玩家</th><th>' +
+      (isSolo ? '單機點數' : '線上點數') + '</th><th>累計輸贏</th><th>局</th>' +
       '<th>胡</th><th>自摸</th><th>放槍</th></tr>' +
       totals.map(tot => {
         const fam = FAMILY.find(f => f.name === tot.name);
+        const score = scoreOf(tot);
         return '<tr><td>' + (fam
           ? '<img class="avatar sm" src="' + fam.avatar + '" alt="">' : '') +
           escHTML(tot.name) + '</td>' +
+          '<td>' + (score == null ? '—' : fmt(score)) + '</td>' +
           '<td class="' + deltaClass(tot.net) + '">' + fmtSigned(tot.net) + '</td>' +
           '<td>' + tot.hands + '</td><td>' + tot.wins + '</td>' +
           '<td>' + tot.tsumo + '</td><td>' + tot.dealIn + '</td></tr>';
       }).join('') + '</table>'
-    : '<p>尚無結算紀錄，打完一局就會記在這裡。</p>';
+    : loading && !cache
+      ? '<p>連線中…正在讀 server ' + (isSolo ? '單機' : '線上') + '紀錄。</p>'
+      : '<p>尚無' + (isSolo ? '單機' : '線上') + '結算紀錄' +
+        (isSolo ? '，打完一局單機練習就會記在這裡，大家都看得到。'
+                : '，線上打完一局就會記在這裡。') + '</p>';
   const filterHTML = totals.length
     ? '<div class="histFilter"><button data-ov="hist-all" class="' +
       (filter == null ? 'sel' : '') + '">全部</button>' +
@@ -3695,13 +3822,19 @@ function showHistoryOverlay(fromFilter){
     : '';
   const records = HIST.records.slice().reverse()
     .filter(r => filter == null ||
-      Object.prototype.hasOwnProperty.call(r.deltas, filter));
-  // 分頁：先顯示最近 50 局，按「往前看更多」每次再載入 50 局，最多 300 局
+      (isSolo && r.soloPlayer ? r.soloPlayer === filter
+        : Object.prototype.hasOwnProperty.call(r.deltas, filter)));
+  // 分頁：先顯示最近 50 局，按「往前看更多」每次再顯示／再讀 50 局
   const shownCount = Math.min(records.length, ui.historyShown || HISTORY_PAGE);
   const shownRecords = records.slice(0, shownCount);
-  const moreHTML = records.length > shownCount
-    ? '<button class="ghostbtn" data-ov="hist-more">往前看更多（再載入 ' +
-      Math.min(HISTORY_PAGE, records.length - shownCount) + ' 局）</button>'
+  ui.historyCanReveal = records.length > shownCount;
+  ui.historyHasNext = !!HIST.nextToken;
+  const moreHTML = (ui.historyCanReveal || ui.historyHasNext)
+    ? '<button class="ghostbtn" data-ov="hist-more"' +
+      (loading ? ' disabled' : '') + '>' +
+      (loading ? '讀取中…'
+        : '往前看更多（再' + (ui.historyCanReveal ? '顯示' : '讀') +
+          ' ' + HISTORY_PAGE + ' 局）') + '</button>'
     : '';
   const recordsHTML = records.length
     ? '<div class="recList">' + shownRecords.map(r => {
@@ -3727,11 +3860,16 @@ function showHistoryOverlay(fromFilter){
             : (r.winner ? '無台（只收底）' : '無輸贏');
         const meta = (isReset || isClear)
           ? '線上 server 管理員操作'
-          : '第 ' + r.hand + ' 局 · ' + (r.windLabel || (r.wind + '風圈')) + ' · 莊家 ' +
+          : (isSolo && r.soloPlayer
+              ? '單機練習：' + escHTML(r.soloPlayer) + ' 對 3 電腦 · '
+              : '') +
+            '第 ' + r.hand + ' 局 · ' + (r.windLabel || (r.wind + '風圈')) + ' · 莊家 ' +
             escHTML(r.dealer) + ' · 底 ' + r.base + '／每台 ' + r.perTai +
             (r.payer ? ' · ' + escHTML(r.payer) + ' 放槍' : '');
         return '<div class="rec"><div class="recHead">' +
           '<span class="recTitle">' + title +
+          (isSolo && r.soloPlayer
+            ? ' <span class="badgeSolo">單機 · ' + escHTML(r.soloPlayer) + '</span>' : '') +
           (isReset ? ' <span class="badgeReset">重置</span>' : '') +
           (isClear ? ' <span class="badgeReset">清桌</span>' : '') +
           (r.sub.length ? ' <span class="badgeSub">代打局</span>' : '') + '</span>' +
@@ -3747,30 +3885,63 @@ function showHistoryOverlay(fromFilter){
             fmtSigned(r.deltas[name]) + '</span></span>').join('') +
           '</div></div>';
       }).join('') + '</div>'
-    : '<p class="small">這個篩選下沒有紀錄。</p>';
+    : (totals.length
+        ? '<p class="small">這個篩選下沒有紀錄。</p>' : '');
+  const tabsHTML = '<div class="histTabs">' +
+    '<button data-ov="hist-tab" data-tab="online" class="' +
+      (!isSolo ? 'sel' : '') + '" aria-pressed="' + !isSolo + '">線上真人</button>' +
+    '<button data-ov="hist-tab" data-tab="solo" class="' +
+      (isSolo ? 'sel' : '') + '" aria-pressed="' + isSolo + '">單機練習</button></div>';
+  const pendingNote = isSolo && soloSync.pending.length
+    ? '<div class="noteBox">這台裝置有 <b>' + soloSync.pending.length +
+      ' 筆單機結算尚未送上 server</b>（離線或額度暫時用完），' +
+      '下次單機結算或再開紀錄頁時會自動補送，本機紀錄不會遺失。</div>'
+    : '';
+  const errNote = loadErr && !useLocal
+    ? '<div class="noteBox"><b>讀不到 server ' + (isSolo ? '單機' : '線上') +
+      '紀錄</b>（' + escHTML(loadErr.message || '網路錯誤') + '）。' +
+      (cache ? '下方是稍早讀到的資料。' : '檢查網路後關閉再開紀錄頁重試。') +
+      '</div>'
+    : useLocal
+      ? '<div class="noteBox"><b>連不上 server</b>（' +
+        escHTML(loadErr.message || '網路錯誤') +
+        '），下方先顯示<b>這台裝置的本機單機紀錄</b>；' +
+        '連上後再開紀錄頁，就會看到 server 上大家的單機帳。</div>'
+      : '';
   showOverlay(
-    '<h2>使用紀錄</h2>' +
-    '<p class="small">每個人累計輸贏' +
-    (online.active
-      ? '（線上 server 紀錄：點數由 Firebase 中控，換裝置也接得上；代打局輸贏照樣記本人）'
-      : '（單機存檔：離開、斷線或關掉重開都保留；代打局輸贏照樣記本人；只有整局觀戰記觀戰帳戶）' +
-        (savedAt ? '<br>上次存檔 ' + fmtRecordTime(savedAt) + '，存這台裝置的瀏覽器裡。' : '')) + '</p>' +
+    '<h2>使用紀錄</h2>' + tabsHTML +
+    '<p class="small">' +
+    (isSolo
+      ? '單機練習帳存在 server（Firebase mahjong/solo），<b>大家都看得到</b>，' +
+        '與線上真人帳分開。只記真人本人：電腦對手不會動到他們的單機點數，' +
+        '整局觀戰不上傳。單機點數＝10,000＋累計輸贏。'
+      : '線上真人帳存在 server（Firebase mahjong/table），與單機練習帳分開；' +
+        '代打局輸贏照樣記本人，換裝置也接得上。') + '</p>' +
+    errNote + pendingNote +
     summaryHTML + filterHTML +
-    '<p class="small">最近結算明細（顯示 ' + shownCount + '／共 ' + records.length +
-    ' 局；最多保留 ' + HISTORY_LIMIT + ' 局，一次載入 ' + HISTORY_PAGE + ' 局）</p>' +
+    (records.length || HIST.nextToken
+      ? '<p class="small">最近結算明細（顯示 ' + shownCount + '／已載入 ' +
+        records.length + ' 局' +
+        (HIST.nextToken ? '，server 上還有更早的，按「往前看更多」再讀 ' +
+          HISTORY_PAGE + ' 局' : '') + '）</p>'
+      : '') +
     recordsHTML + moreHTML +
-    '<div class="noteBox"><b>紀錄量控制</b>：每局只存一筆結算摘要' +
+    '<div class="noteBox"><b>紀錄量與 Firebase 額度</b>：每局只存一筆結算摘要' +
     '（時間、贏家、台數明細、四人輸贏），不存每步動作與牌牆；' +
-    '明細只保留最近 ' + HISTORY_LIMIT + ' 局，累計輸贏另存每人一筆彙總，' +
-    '不因明細刪除而消失；只在按「紀錄」時讀取，不背景刷新。<br>' +
-    '額度估算：每局寫入 1 筆摘要＋4 筆彙總更新；開啟紀錄先讀 ' +
-    HISTORY_PAGE + ' 筆明細＋彙總，按「往前看更多」每次再讀 ' + HISTORY_PAGE +
-    ' 筆、最多 ' + HISTORY_LIMIT + ' 筆。若一天打 100 局、開紀錄 10 次只看第一頁，' +
-    '約寫入 500 筆、讀取約 640 筆；每次都載入到滿 300 局，讀取約 3,140 筆。目前保留 ' + HIST.records.length +
-    ' 局摘要，約 ' + (Math.round((online.active ? JSON.stringify(HIST.records).length : historyBytes()) / 102.4) / 10) + ' KB。<br>' +
-    (online.active
-      ? '線上版每局結算由結算者寫 1 筆摘要 + 4 筆點數更新到 Firebase，紀錄只在按「紀錄」時讀最近 50 筆，不背景刷新。</div>'
-      : '單機版每局結算後立即存本機，離開或關掉重開都保留。</div>') +
+    '只在按「紀錄」時讀目前這一區，不背景刷新，60 秒內重開用快取不重讀。<br>' +
+    (isSolo
+      ? '單機估算：每局結算合併一次 commit 寫入（本人彙總增量＋明細，' +
+        '計 2 筆寫入、0 讀取）；開單機區讀彙總 ≤13 筆＋明細 ' + HISTORY_PAGE +
+        ' 筆，往前看每次再讀 ' + HISTORY_PAGE + ' 筆。若一天單機打 100 局、' +
+        '開紀錄看單機區 10 次，約寫入 200 筆、讀取約 630 筆。' +
+        '第一次上傳會把這台裝置已累計的單機成績一併帶上 server，之後只送每局增量。'
+      : '線上估算：每局結算寫 1 筆摘要＋4 筆點數更新；開線上區讀彙總 ≤13 筆＋明細 ' +
+        HISTORY_PAGE + ' 筆，往前看每次再讀 ' + HISTORY_PAGE + ' 筆。') +
+    '<br>免費額度每天讀 50,000／寫 20,000（與四川省共用同一 Firebase 專案），家人玩綽綽有餘。' +
+    (isSolo && savedAt
+      ? '<br>這台裝置本機存檔上次更新 ' + fmtRecordTime(savedAt) +
+        '，離開或關掉重開都保留。' : '') +
+    '</div>' +
     '<button class="bigbtn" data-ov="close-history">關閉</button>'
   );
 }
@@ -3835,9 +4006,9 @@ function showRulesOverlay(){
     '<li>聽牌鎖定：聽牌時按「聽牌鎖定」（自己回合也可打掉聽牌張同時鎖定），手牌鎖定不換牌，之後摸什麼打什麼、自動打出摸到的牌；可自摸時先問自摸。有碰／槓機會時會先問要不要，吃牌不提供；碰／槓後若會變成沒聽牌，會明確提醒「碰／槓後會變成沒聽」再確認，確認才解除鎖定，取消就維持鎖定。碰／槓後仍聽牌時鎖定繼續，碰後只能打保持聽牌的牌。鎖定到本局結束為止，不能中途解鎖換牌；代打／離線時電腦也遵守鎖定。</li>' +
     '<li>「代打」開啟後電腦連續代打跨局：結算看完自動開下一局，一直打到你按停、或打完北風北（一將結束）自動停；中途按停就把操作還給你。也可以設定出牌時限，逾時自動代打這一手。代打照樣算你的錢。</li>' +
     '<li>「觀戰」模式四個電腦自動對打，可以暫停、加速（速度選「極快」），攤牌可開關。</li>' +
-    '<li>離開與存檔：上方紅色「離開」隨時可按，確認後回首頁。每局結算後點數與紀錄立即存檔（本機），離開、斷線或關掉重開都保留，首頁會顯示目前點數，下次帶著繼續打。打到一半按離開，電腦會代打完這一局並結算存檔再回首頁，輸贏照算你的錢（防快輸時離開逃帳）；直接關掉或斷線，未打完的一局不結算作廢，已存的錢不變。整局觀戰不算你的錢，離開時該局不結算。單機存檔在這台裝置的瀏覽器裡，換裝置不會跟著走；線上點數與紀錄由 server 保存。重置與強制清舊桌只有逸民身分能做（首頁選逸民後頭像正下方的管理員區，二次確認）：重置是所有人線上點數回 10,000、累計歸零；強制清舊桌是清掉牌桌殘留回空大廳、點數不變。兩者都保留過去結算紀錄並寫一筆紀錄留痕；其他玩家不能把線上（或單機）點數洗掉重來、也不能清桌。</li>' +
+    '<li>離開與存檔：上方紅色「離開」隨時可按，確認後回首頁。每局結算後點數與紀錄立即存檔（本機），離開、斷線或關掉重開都保留，首頁會顯示目前點數，下次帶著繼續打。打到一半按離開，電腦會代打完這一局並結算存檔再回首頁，輸贏照算你的錢（防快輸時離開逃帳）；直接關掉或斷線，未打完的一局不結算作廢，已存的錢不變。整局觀戰不算你的錢，離開時該局不結算。單機點數與紀錄除了存這台裝置，結算後也上傳 server 單機帳（只記真人本人，電腦對手不動他們的單機點數；整局觀戰不上傳），大家在「紀錄」頁單機區看得到，與線上真人帳分開顯示；離線結算先存本機，下次結算或開紀錄時自動補送。線上點數與紀錄由 server 保存。重置與強制清舊桌只有逸民身分能做（首頁選逸民後頭像正下方的管理員區，二次確認）：重置是所有人線上點數回 10,000、累計歸零；強制清舊桌是清掉牌桌殘留回空大廳、點數不變。兩者都保留過去結算紀錄並寫一筆紀錄留痕；其他玩家不能把線上（或單機）點數洗掉重來、也不能清桌。</li>' +
     '<li>公平驗證：每局有種子碼與牌牆驗證碼，「動作紀錄」可查每一步與牌牆順序（觀戰或局末公開），「重播本局」用同種子重打完全相同。</li>' +
-    '<li>使用紀錄：上方「紀錄」可看每人累計輸贏與最近 ' + HISTORY_LIMIT + ' 局結算明細（時間、贏家、台數明細、四人輸贏），結算後立即存檔，離開或關掉重開都還在。只存結算摘要、不存每步動作，明細超過 ' + HISTORY_LIMIT + ' 局自動刪最舊，累計彙總保留；不背景刷新。紀錄畫面一次只載入 50 局，按「往前看更多」每次再載 50 局、最多 300 局。估算一天 100 局、開紀錄 10 次只看第一頁，約寫入 500 筆、讀取約 640 筆；每次都載滿 300 局，讀取約 3,140 筆。</li>' +
+    '<li>使用紀錄：上方「紀錄」分<b>線上真人</b>與<b>單機練習</b>兩區，各看各的點數、累計輸贏與最近結算明細（時間、贏家、台數明細、四人輸贏），兩邊都存在 server、大家都看得到。只在按「紀錄」時讀目前這一區（彙總 ≤13 筆＋明細 50 筆），「往前看更多」每次再讀 50 筆，不背景刷新；單機每局結算合併一次 commit 寫入（計 2 筆寫入、0 讀取）。估算一天單機打 100 局、開紀錄看單機區 10 次，約寫入 200 筆、讀取約 630 筆；免費額度每天讀 50,000／寫 20,000。</li>' +
     '<li>代打記帳：找電腦代打還是要算錢。代打／逾時代打／中途切觀戰，電腦替你打的那一局標記「代打局」，但輸贏照樣記你本人——快輸時切成代打也躲不掉。只有開局就是觀戰模式、整局四個電腦對打且你沒下場，才不算你的錢（記「本人·觀戰帳戶」）；觀戰中途接手下場，該局就改算本人。</li>' +
     '<li>電腦難度：簡單會犯錯、不太防守；普通會算向聽、進張與記牌；高手完整記牌讀牌，重視台數、門清價值與防守（現物／筋牌／壁，並推測清一色／碰碰胡跡象調整危險度）。</li></ul>' +
     '</div><button class="bigbtn" data-ov="close-rules">關閉</button>'
@@ -4164,7 +4335,10 @@ const FIREBASE = {
 };
 const FS_DOCS = 'https://firestore.googleapis.com/v1/projects/' +
   FIREBASE.projectId + '/databases/(default)/documents';
-const FS_TABLE = 'mahjong/table';
+const FS_TABLE = 'mahjong/table';   // 線上真人帳（牌桌＋players＋records）
+const FS_SOLO = 'mahjong/solo';     // 單機練習帳（players＋records，與線上分開）
+const FS_DOC_PREFIX = 'projects/' + FIREBASE.projectId +
+  '/databases/(default)/documents/';
 const FIRESTORE_RULES = "rules_version = '2';\n" +
   "service cloud.firestore {\n  match /databases/{database}/documents {\n" +
   "    match /scores/{id} { allow read, write: if true; }\n" +
@@ -4208,7 +4382,8 @@ function fsEncodeFields(obj){
   return fields;
 }
 async function fsFetch(method, path, body, query){
-  const url = FS_DOCS + '/' + path + '?key=' + FIREBASE.apiKey +
+  const url = (path.charAt(0) === ':' ? FS_DOCS + path : FS_DOCS + '/' + path) +
+    '?key=' + FIREBASE.apiKey +
     (query ? '&' + query : '');
   const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
   const timer = ctrl ? setTimeout(() => ctrl.abort(), 12000) : null;
@@ -4226,6 +4401,7 @@ async function fsFetch(method, path, body, query){
       const err = new Error('Firestore HTTP ' + res.status +
         (data && data.error && data.error.message ? '：' + data.error.message : ''));
       err.status = res.status;
+      err.firestoreStatus = data && data.error ? data.error.status : null;
       throw err;
     }
     return data;
@@ -4269,6 +4445,19 @@ async function fsCreateDoc(collectionPath, docId, obj){
 async function fsDeleteDoc(path){
   online.writes++;
   await fsFetch('DELETE', path);
+}
+/* 分頁 list：回傳文件＋下一頁 token（紀錄「往前看更多」才再讀 50 筆） */
+async function fsListPage(path, query){
+  const data = await fsFetch('GET', path, null, query);
+  const docs = (data.documents || []).map(fsDecodeDoc);
+  online.reads += Math.max(1, docs.length);
+  return { docs:docs, nextPageToken:data.nextPageToken || null };
+}
+/* 一次 commit 合併多個文件寫入（原子性：全成功或全失敗）。
+   額度仍以文件數計：writes 陣列有幾筆就計幾筆寫入。 */
+async function fsCommit(writes){
+  online.writes += writes.length;
+  return fsFetch('POST', ':commit', { writes:writes });
 }
 function onlineErrorHTML(err){
   if (err && err.status === 403){
@@ -4591,6 +4780,7 @@ function sanitizeEntry(e){
     payer:names.includes(e.payer) ? e.payer : null,
     payerAccount:names.includes(e.payerAccount) ? e.payerAccount : null,
     resetBy:names.includes(e.resetBy) ? e.resetBy : null,
+    soloPlayer:names.includes(e.soloPlayer) ? e.soloPlayer : null,
     tai:sanInt(e.tai, 0, 999, 0),
     items:(Array.isArray(e.items) ? e.items : []).slice(0, 20)
       .filter(i => Array.isArray(i) && typeof i[0] === 'string')
@@ -7020,34 +7210,265 @@ async function onlineWriteSettlement(entry, checkExisting){
     if (e.status === 429) online.quotaUntil = Date.now() + 60000;
   }
 }
-async function fetchOnlineHistory(){
-  await fetchPlayersTotals();
-  const docs = await fsList(FS_TABLE + '/records',
-    'pageSize=' + HISTORY_PAGE + '&orderBy=' + encodeURIComponent('t desc'));
+/* ---------- 單機練習帳上 server（mahjong/solo，與線上分開） ----------
+   省額度（Pan 強調，估算見紀錄頁說明）：
+   - 只在單機結算時寫：一次 commit 合併「本人彙總增量＋本局明細」
+     兩個文件（計 2 筆寫入、0 讀取）。彙總用 increment 增量，
+     多人同時單機結算不會互相蓋掉，也不用先讀 server。
+   - 只記真人本人：電腦對手不動他們的單機帳；整局觀戰不上傳。
+   - 第一次上傳某身分時，把這台裝置已累計的單機成績一併帶上
+     server（seed），之後只送每局增量；若 server 已有該身分
+     （開過紀錄頁讀到），不重複 seed。同一人換裝置前先開一次
+     紀錄頁單機區，這台裝置就會知道 server 已有帳、不再 seed。
+   - 送不出去（離線／額度）先存本機 pending，下次結算或開紀錄
+     時補送；不背景輪詢、不背景刷新。
+   - 明細不自動刪除（每筆約 0.5KB，家人量級儲存可忽略），
+     讀取一律分頁：開紀錄單機區讀彙總（≤13）＋最近 50 筆明細，
+     「往前看更多」每次再讀 50 筆。
+   單機點數 = 10,000 + 累計輸贏（net），server 只存增量彙總。 */
+function soloPlayerWrite(face, name, inc){
+  const transforms = ['net','hands','wins','tsumo','dealIn'].map(f => ({
+    fieldPath:f, increment:{ integerValue:String(Math.round(inc[f]) || 0) },
+  }));
+  return {
+    update: {
+      name: FS_DOC_PREFIX + FS_SOLO + '/players/' + face,
+      fields: fsEncodeFields({ faceIndex:face, name:name,
+        updatedAt:new Date().toISOString() }),
+    },
+    updateMask: { fieldPaths:['faceIndex','name','updatedAt'] },
+    updateTransforms: transforms,
+  };
+}
+function soloCommitWrites(q){
+  if (q.kind === 'rollback'){
+    return [soloPlayerWrite(q.face, q.name, q.inc),
+      { delete: FS_DOC_PREFIX + FS_SOLO + '/records/' + q.recordId }];
+  }
+  return [soloPlayerWrite(q.face, q.name, q.inc), {
+    update: {
+      name: FS_DOC_PREFIX + FS_SOLO + '/records/' + q.recordId,
+      fields: fsEncodeFields({ t:new Date(q.t).toISOString(),
+        face:q.face, name:q.name, summary:q.summary }),
+    },
+    // 明細已存在＝先前已送達（回應遺失時補送），整批不重複計帳
+    currentDocument: { exists:false },
+  }];
+}
+function queueSoloUpload(entry){
+  if (online.active || !entry || !entry.soloPlayer) return;
+  const name = entry.soloPlayer;
+  const face = FAMILY.findIndex(f => f.name === name);
+  if (face < 0) return;
+  const win = entry.winnerAccount === name;
+  const handInc = { net:entry.deltas[name] || 0, hands:1,
+    wins:win ? 1 : 0, tsumo:(win && !entry.payerAccount) ? 1 : 0,
+    dealIn:entry.payerAccount === name ? 1 : 0 };
+  let inc = handInc;
+  if (!soloSync.seeded[face]){
+    soloSync.seeded[face] = true;
+    const knownOnServer = soloSync.cache && soloSync.cache.totals[name];
+    const tot = History.totals[name];
+    if (!knownOnServer && tot)
+      inc = { net:tot.net, hands:tot.hands, wins:tot.wins,
+              tsumo:tot.tsumo, dealIn:tot.dealIn };   // 首次：帶本機累計上 server
+  }
+  const q = { kind:'settle', serial:entry.serial, face:face, name:name,
+    inc:inc, handInc:handInc,
+    recordId:ensureClientId() + '-' + entry.serial,
+    t:entry.t, summary:JSON.stringify(entry) };
+  soloSync.pending.push(q);
+  soloSync.bySerial[entry.serial] = q;
+  soloSync.cache = null; soloSync.cacheAt = 0;   // 紀錄頁下次開重讀
+  saveGame(false);   // pending＋seeded 先存本機，關掉也不遺失
+  flushSoloPending();
+}
+/* 重播已結算的單機局：server 單機帳撤銷本局增量＋刪明細，
+   重打結算時以新 serial 重新記（seed 的累計不動，只扣本局） */
+function queueSoloRollback(entry){
+  const q = soloSync.bySerial[entry.serial];
+  if (!q) return;
+  delete soloSync.bySerial[entry.serial];
+  const neg = {};
+  for (const f of Object.keys(q.handInc)) neg[f] = -q.handInc[f];
+  soloSync.pending.push({ kind:'rollback', serial:entry.serial,
+    face:q.face, name:q.name, inc:neg, handInc:q.handInc,
+    recordId:q.recordId, t:Date.now(), summary:null });
+  soloSync.cache = null; soloSync.cacheAt = 0;
+  saveGame(false);
+  flushSoloPending();
+}
+function flushSoloPending(){
+  if (soloSync.flushPromise) return soloSync.flushPromise;
+  if (!soloSync.pending.length) return Promise.resolve();
+  soloSync.flushPromise = (async () => {
+    try {
+      while (soloSync.pending.length){
+        const q = soloSync.pending[0];
+        try {
+          await fsCommit(soloCommitWrites(q));
+        } catch (e) {
+          if (q.kind === 'settle' &&
+              e.firestoreStatus === 'FAILED_PRECONDITION'){
+            // 明細已在 server：先前已送達，不重複計帳，直接移除
+          } else {
+            soloSync.error = e;   // 留 pending，下次結算／開紀錄補送
+            break;
+          }
+        }
+        soloSync.pending.shift();
+        soloSync.error = null;
+        saveGame(false);
+      }
+    } finally {
+      soloSync.flushPromise = null;
+    }
+  })();
+  return soloSync.flushPromise;
+}
+function recordsFromDocs(docs){
   const records = [];
   for (const d of docs){
     try {
       const entry = sanitizeEntry(JSON.parse(d.summary));
-      if (entry) records.push(entry);
+      if (!entry) continue;
+      if (!entry.soloPlayer && typeof d.name === 'string' &&
+          FAMILY.some(f => f.name === d.name))
+        entry.soloPlayer = d.name;
+      records.push(entry);
     } catch (e) {}
   }
-  records.reverse();
+  records.reverse();   // server 讀回新→舊，內部存舊→新（顯示再反轉）
+  return records;
+}
+async function fetchSoloHistory(){
+  const got = await Promise.all([
+    fsList(FS_SOLO + '/players', 'pageSize=13'),
+    fsListPage(FS_SOLO + '/records',
+      'pageSize=' + HISTORY_PAGE + '&orderBy=' + encodeURIComponent('t desc')),
+  ]);
+  const totals = {};
+  let seededChanged = false;
+  for (const d of got[0]){
+    const face = d.faceIndex;
+    if (typeof face !== 'number' || face < 0 || face >= FAMILY.length)
+      continue;
+    const name = FAMILY[face].name;
+    const net = d.net || 0;
+    totals[name] = { name:name, score:10000 + net, net:net,
+      hands:d.hands || 0, wins:d.wins || 0, tsumo:d.tsumo || 0,
+      dealIn:d.dealIn || 0 };
+    if (!soloSync.seeded[face]){
+      soloSync.seeded[face] = true;   // server 已有此身分，不再 seed
+      seededChanged = true;
+    }
+  }
+  if (seededChanged) saveGame(false);
+  soloSync.cache = { records:recordsFromDocs(got[1].docs), totals:totals,
+                     nextToken:got[1].nextPageToken };
+  soloSync.cacheAt = Date.now();
+  soloSync.error = null;
+  return soloSync.cache;
+}
+async function fetchSoloHistoryMore(){
+  if (!soloSync.cache || !soloSync.cache.nextToken) return;
+  const page = await fsListPage(FS_SOLO + '/records',
+    'pageSize=' + HISTORY_PAGE + '&orderBy=' + encodeURIComponent('t desc') +
+    '&pageToken=' + encodeURIComponent(soloSync.cache.nextToken));
+  soloSync.cache.records =
+    recordsFromDocs(page.docs).concat(soloSync.cache.records);
+  soloSync.cache.nextToken = page.nextPageToken;
+  soloSync.cacheAt = Date.now();
+}
+async function fetchOnlineHistory(){
+  const got = await Promise.all([fetchPlayersTotals(),
+    fsListPage(FS_TABLE + '/records',
+      'pageSize=' + HISTORY_PAGE + '&orderBy=' + encodeURIComponent('t desc'))]);
   const totals = {};
   for (const face of Object.keys(online.totalsByFace)){
     const t = online.totalsByFace[face];
-    totals[t.name] = { name:t.name, hands:t.hands, wins:t.wins,
-      tsumo:t.tsumo, dealIn:t.dealIn, net:t.net };
+    totals[t.name] = { name:t.name, score:t.score, hands:t.hands,
+      wins:t.wins, tsumo:t.tsumo, dealIn:t.dealIn, net:t.net };
   }
-  online.historyCache = { records:records, totals:totals };
+  online.historyCache = { records:recordsFromDocs(got[1].docs),
+    totals:totals, nextToken:got[1].nextPageToken };
   online.historyAt = Date.now();
   return online.historyCache;
 }
-async function openHistory(){
-  if (online.active &&
-      (!online.historyCache || Date.now() - online.historyAt > 60000)){
-    try { await fetchOnlineHistory(); } catch (e) { /* 用舊快取/單機顯示 */ }
+async function fetchOnlineHistoryMore(){
+  if (!online.historyCache || !online.historyCache.nextToken) return;
+  const page = await fsListPage(FS_TABLE + '/records',
+    'pageSize=' + HISTORY_PAGE + '&orderBy=' + encodeURIComponent('t desc') +
+    '&pageToken=' + encodeURIComponent(online.historyCache.nextToken));
+  online.historyCache.records =
+    recordsFromDocs(page.docs).concat(online.historyCache.records);
+  online.historyCache.nextToken = page.nextPageToken;
+  online.historyAt = Date.now();
+}
+/* 紀錄頁：線上／單機兩區分開，只讀目前看的那一區（60 秒快取），
+   切換分頁才讀另一區；不背景刷新。開單機區前先補送 pending。 */
+async function loadHistoryTab(tab){
+  ui.historyLoading = tab;
+  ui.historyError = null;
+  try {
+    if (tab === 'solo'){
+      await flushSoloPending();
+      if (!soloSync.cache || Date.now() - soloSync.cacheAt > 60000)
+        await fetchSoloHistory();
+    } else if (!online.historyCache ||
+               Date.now() - online.historyAt > 60000){
+      await fetchOnlineHistory();
+    }
+  } catch (e) {
+    ui.historyError = { tab:tab, err:e };
   }
-  showHistoryOverlay(false);
+  ui.historyLoading = null;
+}
+function historyOverlayOpen(){
+  const ov = document.getElementById('overlay');
+  return ov && ov.classList.contains('show') &&
+    ov.innerHTML.indexOf('使用紀錄') >= 0;
+}
+async function openHistory(){
+  const ov = document.getElementById('overlay');
+  ui.prevOverlayHTML = ov.classList.contains('show') ? ov.innerHTML : null;
+  ui.historyTab = online.active ? 'online' : 'solo';
+  ui.historyFilter = null;
+  ui.historyShown = HISTORY_PAGE;
+  showHistoryOverlay(true);   // 先顯示（快取或「連線中」），讀完再更新
+  await loadHistoryTab(ui.historyTab);
+  if (historyOverlayOpen()) showHistoryOverlay(true);
+}
+async function switchHistoryTab(tab){
+  if (ui.historyTab === tab) return;
+  ui.historyTab = tab;
+  ui.historyFilter = null;
+  ui.historyShown = HISTORY_PAGE;
+  showHistoryOverlay(true);
+  await loadHistoryTab(tab);
+  if (historyOverlayOpen() && ui.historyTab === tab)
+    showHistoryOverlay(true);
+}
+async function historyMore(){
+  const card = document.querySelector('#overlay .card');
+  const keepScroll = card ? card.scrollTop : 0;
+  if (!ui.historyCanReveal && ui.historyHasNext){
+    ui.historyLoading = ui.historyTab;
+    showHistoryOverlay(true);
+    try {
+      if (ui.historyTab === 'solo') await fetchSoloHistoryMore();
+      else await fetchOnlineHistoryMore();
+      ui.historyError = null;
+    } catch (e) {
+      ui.historyError = { tab:ui.historyTab, err:e };
+    }
+    ui.historyLoading = null;
+  }
+  ui.historyShown = (ui.historyShown || HISTORY_PAGE) + HISTORY_PAGE;
+  if (!historyOverlayOpen()) return;
+  showHistoryOverlay(true);
+  const newCard = document.querySelector('#overlay .card');
+  if (newCard) newCard.scrollTop = keepScroll;
 }
 
 /* ---------- 管理員重置（只有逸民身分） ----------
@@ -7528,6 +7949,7 @@ function showOnlinePanel(keepPrev){
     '狀態沒變不重繪），每步合併寫同一文件，結算才寫紀錄與點數；' +
     '心跳 30 秒一次只寫時間戳（有出牌寫入就跳過）；無真人坐在桌上時電腦快速代打完當前一局，不逐歩同步寫入，結算才寫入回大廳。' +
     '預估一局寫約 60–120 筆、四位真人合計讀約 300–400 筆；' +
+    '單機練習結算合併一次 commit（計 2 筆寫入、0 讀取），看紀錄才分頁讀；' +
     '免費額度每天讀 50,000／寫 20,000。</div>' +
     (!online.isHost && (!online.spectator || myOnlineEntry())
       ? '<button class="ghostbtn" data-ov="online-host-takeover">接手桌主（桌主沒反應時）</button>' : '') +
@@ -7918,6 +8340,7 @@ function bindUI(){
     else if (act === 'skip-voice'){ stopVoice(); }
     else if (act === 'rules'){ showRulesOverlay(); }
     else if (act === 'history'){ openHistory(); }
+    else if (act === 'hist-tab'){ switchHistoryTab(btn.getAttribute('data-tab')); }
     else if (act === 'hist-all'){
       ui.historyFilter = null; ui.historyShown = HISTORY_PAGE;
       showHistoryOverlay(true);
@@ -7927,15 +8350,7 @@ function bindUI(){
       ui.historyShown = HISTORY_PAGE;
       showHistoryOverlay(true);
     }
-    else if (act === 'hist-more'){
-      const card = document.querySelector('#overlay .card');
-      const keepScroll = card ? card.scrollTop : 0;
-      ui.historyShown = Math.min(HISTORY_LIMIT,
-        (ui.historyShown || HISTORY_PAGE) + HISTORY_PAGE);
-      showHistoryOverlay(true);
-      const newCard = document.querySelector('#overlay .card');
-      if (newCard) newCard.scrollTop = keepScroll;
-    }
+    else if (act === 'hist-more'){ historyMore(); }
     else if (act === 'close-history'){
       if (ui.prevOverlayHTML){
         const ov = document.getElementById('overlay');
