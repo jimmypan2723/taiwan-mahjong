@@ -617,6 +617,39 @@ body{height:100vh;height:100dvh;overflow:hidden}
     #moreSettings>*{margin:2px}
   }
 }
+/* ---------- 對手手牌位置固定，不因輪到／摸牌跳動 ----------
+   對面改直排：頭像列在上、手牌背固定自己一排在下、碰槓花牌再下一排；
+   以前橫排時摸到第 17 張手牌背變寬擠不下，會換行跳到頭像下方。
+   左右手牌背預留摸牌後最多張數的高度（--back-rows 由 backsHTML 給），
+   16→17 張不推擠下面的碰槓／花牌。輪到誰只用金框＋亮度提示，不動版面。 */
+.seat-top{flex-direction:column;flex-wrap:nowrap;
+  justify-content:flex-start;align-items:center;align-content:flex-start}
+.seat-top .chip{flex-wrap:nowrap;max-width:100%}
+.seat-top .chip>*{white-space:nowrap}
+.seat-top .chip .sub{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.seat-top .backs,.seat-top .spectateHand{flex:none;min-height:19px;align-items:center}
+.meldsFlowers{display:flex;flex-wrap:wrap;justify-content:center;
+  align-items:center;gap:4px;max-width:100%}
+.seat-left .meldsFlowers,.seat-right .meldsFlowers{
+  flex-direction:column;flex-wrap:nowrap}
+.backs.vert{align-content:flex-start;
+  min-height:calc(var(--back-rows,9) * 11px + (var(--back-rows,9) - 1) * 1.5px)}
+.seat.turn .backs{box-shadow:0 0 0 2px rgba(243,207,122,.85),
+  0 0 12px rgba(243,207,122,.5);border-radius:4px}
+@media (max-width:640px){
+  .seat-top .backs{min-height:16px}
+  .backs.vert{
+    min-height:calc(var(--back-rows,9) * 10px + (var(--back-rows,9) - 1) * 1.5px)}
+}
+@media (max-height:520px){
+  .seat-top .backs{min-height:14px}
+  .backs.vert{
+    min-height:calc(var(--back-rows,9) * 9px + (var(--back-rows,9) - 1) * 1.5px)}
+}
+@supports not (gap:1px){
+  .meldsFlowers>*{margin:0 2px 3px}
+  .seat-left .meldsFlowers>*,.seat-right .meldsFlowers>*{margin:0 0 3px}
+}
 </style>
 </head>
 <body>
@@ -3365,17 +3398,23 @@ function meldsFlowersHTML(seat){
   if (s.melds.length) html += '<div class="melds">' + s.melds.map(meldHTML).join('') + '</div>';
   if (s.flowers.length)
     html += '<div class="flowers">' + s.flowers.map(f => tileFace(f, 'mini')).join('') + '</div>';
-  return html;
+  return html ? '<div class="meldsFlowers">' + html + '</div>' : '';
 }
 function backsHTML(seat, pos){
-  const n = G.seats[seat].hand.length;
-  if (!n) return '';
+  const s = G.seats[seat];
+  const n = s.hand.length;
   if (!online.active && settings.spectate && settings.reveal){
     return '<div class="spectateHand">' +
-      G.seats[seat].hand.map(t => tileFace(t, 'mini2')).join('') + '</div>';
+      s.hand.map(t => tileFace(t, 'mini2')).join('') + '</div>';
   }
+  /* 對面手牌背永遠自己一排（容器即使 0 張也保留高度），
+     摸到第 17 張不會再擠不下換行跳到頭像下方 */
   if (pos === 2) return '<div class="backs">' + backFace('back-sm').repeat(n) + '</div>';
-  return '<div class="backs vert">' + backFace('back-v').repeat(n) + '</div>';
+  /* 左右手牌背預留「摸牌後最多張數」的高度（每排 2 張），
+     16→17 張時高度不變，下面的碰槓／花牌不被推擠 */
+  const rows = Math.ceil((17 - s.melds.length * 3) / 2);
+  return '<div class="backs vert" style="--back-rows:' + rows + '">' +
+    backFace('back-v').repeat(n) + '</div>';
 }
 function riverHTML(seat){
   const s = G.seats[seat];
