@@ -16,10 +16,12 @@
   --tile:#fdf8ec;--tile-edge:#d8c9a3;--red:#c0272d;--blue:#1d4e9e;--green:#177245;
 }
 html,body{margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;text-size-adjust:100%}
 body{
   font-family:"Noto Sans TC",system-ui,-apple-system,"PingFang TC","Microsoft JhengHei",sans-serif;
   background:radial-gradient(120% 90% at 50% 0%,#1c2b22 0%,#0d1712 55%,#070d0a 100%);
-  color:var(--ink);min-height:100dvh;
+  color:var(--ink);min-height:100vh;min-height:100dvh;
+  padding-bottom:env(safe-area-inset-bottom,0px);
   padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px));
 }
 button{font-family:inherit;cursor:pointer}
@@ -47,10 +49,12 @@ button{min-height:2.25rem}
     radial-gradient(90% 75% at 50% 42%,#1e7a45 0%,var(--felt) 55%,var(--felt2) 100%);
   border:10px solid var(--wood);
   box-shadow:inset 0 0 0 2px rgba(217,164,65,.55),inset 0 0 60px rgba(0,0,0,.45),0 18px 40px rgba(0,0,0,.5);
-  display:grid;gap:6px;
+  display:grid;grid-gap:6px;gap:6px;
   grid-template-areas:"top top top" "left center right" "bottom bottom bottom";
   grid-template-columns:74px minmax(0,1fr) 74px;
   grid-template-rows:auto minmax(250px,1fr) auto;
+  min-height:calc(100vh - 74px);
+  min-height:min(860px,calc(100vh - 74px));
   min-height:min(860px,calc(100dvh - 74px));
 }
 .seat-top{grid-area:top}.seat-left{grid-area:left}.seat-right{grid-area:right}
@@ -68,7 +72,7 @@ button{min-height:2.25rem}
 .avatar{width:30px;height:30px;border-radius:50%;object-fit:cover;border:2px solid var(--gold);flex:none}
 .avatar.sm{width:22px;height:22px;vertical-align:-6px;margin-right:4px}
 .avatar.lg{width:64px;height:64px}
-.pickGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));gap:10px;margin:14px 0}
+.pickGrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(76px,1fr));grid-gap:10px;gap:10px;margin:14px 0}
 .pick{background:var(--panel2);border:2px solid rgba(255,255,255,.14);border-radius:14px;
   padding:8px 4px 6px;color:var(--ink);display:flex;flex-direction:column;align-items:center;gap:4px}
 .pick img{width:56px;height:56px;border-radius:50%;object-fit:cover}
@@ -97,7 +101,7 @@ button{min-height:2.25rem}
 .tile.honor-zhong{color:var(--red)}.tile.honor-fa{color:var(--green)}.tile.honor-bai{color:var(--blue)}
 .tile.flower{color:#b45309}.tile.flower .s{font-size:.62em;color:#92400e}
 .tile .big{font-size:1.25em}
-.tile.back{background:repeating-linear-gradient(45deg,#166534 0 5px,#14532d 5px 10px);
+.tile.back{background:#14532d;background:repeating-linear-gradient(45deg,#166534 0,#166534 5px,#14532d 5px,#14532d 10px);
   border-color:#0b3d22;border-bottom-color:#072a17}
 .tile.mini{width:24px;height:33px;font-size:12px}
 /* 吃進的牌：橫放（寬高互換、字轉 90 度），放在順子三張中間 */
@@ -125,7 +129,7 @@ button{min-height:2.25rem}
 .seat-left .meld .tile.mini.claimed,.seat-right .meld .tile.mini.claimed{width:23px;height:16px}
 .seat-left .flowers,.seat-right .flowers{flex-direction:row;flex-wrap:wrap;width:52px;justify-content:center}
 /* ---------- center ---------- */
-#center{display:grid;gap:4px;min-width:0;position:relative;z-index:3;pointer-events:none;
+#center{display:grid;grid-gap:4px;gap:4px;min-width:0;position:relative;z-index:3;pointer-events:none;
   grid-template-areas:". rtop ." "rleft info rright" ". rbottom .";
   grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
   grid-template-rows:auto 1fr auto;align-items:center}
@@ -143,13 +147,14 @@ button{min-height:2.25rem}
 #lastTile{margin-top:4px;min-height:40px;display:flex;justify-content:center}
 #lastTile .tile{width:30px;height:42px;font-size:16px;box-shadow:0 4px 10px rgba(0,0,0,.4)}
 #lobbyWaitBadge{position:fixed;right:10px;z-index:15;display:none;
+  bottom:10px;bottom:calc(env(safe-area-inset-bottom,0px) + 10px);
   bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 10px);
   background:rgba(8,32,20,.92);border:1.5px solid var(--gold);color:var(--ink);
   border-radius:999px;padding:7px 14px;font-size:13px;font-weight:900;
   box-shadow:0 6px 18px rgba(0,0,0,.5);cursor:pointer;font-family:inherit;text-align:left;max-width:calc(100vw - 20px)}
 #lobbyWaitBadge.show{display:block}
-#banner{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:5}
-#banner span{font-family:"Noto Serif TC",serif;font-size:clamp(56px,13vw,120px);font-weight:900;color:#fff;
+#banner{position:absolute;top:0;right:0;bottom:0;left:0;inset:0;display:flex;align-items:center;justify-content:center;pointer-events:none;z-index:5}
+#banner span{font-family:"Noto Serif TC",serif;font-size:72px;font-size:13vw;font-size:clamp(56px,13vw,120px);font-weight:900;color:#fff;
   text-shadow:0 0 24px rgba(217,164,65,.9),0 6px 0 rgba(0,0,0,.35);animation:bannerPop .95s ease-out forwards}
 @keyframes bannerPop{0%{transform:scale(.4);opacity:0}25%{transform:scale(1.12);opacity:1}45%{transform:scale(1)}80%{opacity:1}100%{transform:scale(1.04);opacity:0}}
 /* ---------- human hand / actions ---------- */
@@ -196,12 +201,15 @@ button{min-height:2.25rem}
 #timerText{font-weight:900;color:var(--gold2);font-size:14px}
 .hint{text-align:center;font-size:12px;color:rgba(255,255,255,.75)}
 /* ---------- overlay ---------- */
-#overlay{position:fixed;inset:0;display:none;align-items:center;justify-content:center;z-index:20;
-  background:rgba(4,12,8,.72);padding:14px;
+#overlay{position:fixed;top:0;right:0;bottom:0;left:0;inset:0;display:none;
+  align-items:center;justify-content:center;z-index:20;
+  overflow-y:auto;-webkit-overflow-scrolling:touch;
+  background:rgba(4,12,8,.72);padding:14px;padding-bottom:14px;
   padding-bottom:max(14px,env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
 #overlay.show{display:flex}
 .card{background:linear-gradient(180deg,#173d28,#0e2c1c);border:1.5px solid var(--gold);
-  border-radius:20px;max-width:560px;width:100%;max-height:92dvh;overflow:auto;
+  border-radius:20px;max-width:560px;width:100%;margin:auto;
+  max-height:92vh;max-height:92dvh;overflow:auto;-webkit-overflow-scrolling:touch;
   padding:22px 22px 18px;box-shadow:0 24px 60px rgba(0,0,0,.6);text-align:center}
 .card h1{font-family:"Noto Serif TC",serif;margin:0 0 6px;font-size:30px;color:var(--gold2);letter-spacing:2px}
 .card h2{font-family:"Noto Serif TC",serif;margin:0 0 8px;font-size:24px;color:var(--gold2)}
@@ -241,7 +249,7 @@ table.tai td:last-child{text-align:right;font-weight:900;color:var(--gold2);whit
 .rules{text-align:left;font-size:14px;line-height:1.8;color:var(--ink)}
 .rules h3{color:var(--gold2);margin:14px 0 4px;font-size:16px}
 .rules ul{margin:4px 0;padding-left:20px}
-.logList{text-align:left;font-size:13.5px;line-height:1.7;max-height:46dvh;overflow:auto;
+.logList{text-align:left;font-size:13.5px;line-height:1.7;max-height:46vh;max-height:46dvh;overflow:auto;-webkit-overflow-scrolling:touch;
   background:rgba(0,0,0,.25);border-radius:12px;padding:10px 14px 10px 34px;margin:10px 0}
 .wallOrder{display:flex;flex-wrap:wrap;gap:1px;justify-content:center;margin:8px 0}
 /* ---------- 使用紀錄 ---------- */
@@ -298,13 +306,13 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
 @media (max-width:640px){
   #app{padding:4px 4px 8px}
   #table{border-width:6px;border-radius:16px;padding:6px;grid-template-columns:56px minmax(0,1fr) 56px;
-    grid-template-rows:auto minmax(150px,1fr) auto;min-height:calc(100dvh - 54px)}
+    grid-template-rows:auto minmax(150px,1fr) auto;min-height:calc(100vh - 54px);min-height:calc(100dvh - 54px)}
   .bar{gap:4px}.bar label{padding:2px 8px;font-size:12px}.pill{padding:4px 10px;font-size:12px}
   #settingsBtn{display:inline-block}
   #moreSettings{display:none;width:100%;flex-wrap:wrap;gap:4px;justify-content:center}
   #moreSettings.open{display:flex}
   .pick img{width:44px;height:44px}
-  .pickGrid{gap:7px;margin:10px 0}
+  .pickGrid{grid-gap:7px;gap:7px;margin:10px 0}
   .card h1{font-size:24px}
   .chip{font-size:12px;padding:3px 7px}
   .tile.mini{width:19px;height:27px;font-size:10px}
@@ -335,6 +343,58 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
   table.hist{font-size:12px}
   table.hist th,table.hist td{padding:4px 2px}
   .diceBox{min-width:calc(50% - 8px)}
+}
+/* ---------- 舊 Safari（iOS 12.5.8）相容 ----------
+   不支援 flex gap（Safari 14.1 前）時用 margin 補間距；
+   grid gap 已在各 grid 容器加 grid-gap 前綴寫法。
+   inset／dvh／clamp／max(env) 的 fallback 在各規則內：
+   先寫 top/right/bottom/left、vh、固定字級，現代寫法在後覆蓋。 */
+@supports not (gap:1px){
+  .bar>*{margin:3px}
+  #moreSettings{margin:0}
+  #moreSettings>*{margin:3px}
+  .bar label input,.bar label select{margin-left:4px}
+  .seat>*{margin-bottom:5px}
+  .seat>*:last-child{margin-bottom:0}
+  .chip>*{margin:0 2px}
+  .seat-left .chip>*,.seat-right .chip>*{margin:1px 0}
+  .pick>*{margin-bottom:4px}
+  .pick>*:last-child{margin-bottom:0}
+  .tile.mini.claimed>*{margin:0 1px}
+  .spectateHand>*{margin:0 .5px 1px}
+  .backs>*{margin-right:1.5px}
+  .backs>*:last-child{margin-right:0}
+  .backs.vert>*{margin:0 1.5px 1.5px 0}
+  .melds>*{margin:0 3.5px 7px}
+  .seat-left .melds>*,.seat-right .melds>*{margin:0 0 4px}
+  .meld>*{margin-right:1px}
+  .meld>*:last-child{margin-right:0}
+  .flowers>*{margin:0 1px 1px 0}
+  .riverbox>*{margin:1px}
+  #hand>*{margin-right:2px}
+  #hand>*:last-child{margin-right:0}
+  #actions>*{margin:0 4px 8px}
+  .act .tile{margin-left:6px}
+  .adminBtns>.dangerbtn{margin-left:4px;margin-right:4px}
+  .diceRow>*{margin:4px}
+  .winHand>*{margin:1px}
+  .wallOrder>*{margin:.5px}
+  .histFilter>*{margin:3px}
+  .histTabs>*{margin:0 4px}
+  .recList>*{margin-bottom:8px}
+  .recList>*:last-child{margin-bottom:0}
+  .recHead>*{margin:0 4px 4px 0}
+  .recDeltas>*{margin:0 5px 5px 0}
+  .choiceRow>*{margin:3px}
+  @media (max-width:640px){
+    #hand>*{margin-bottom:6px}
+    .htile{flex:0 0 calc((100% - 18px)/9)}
+  }
+}
+@supports not (display:contents){
+  @media (min-width:641px){
+    #moreSettings{display:flex;flex-wrap:wrap;justify-content:center;width:100%}
+  }
 }
 @media (prefers-reduced-motion:reduce){
   #banner span{animation:none;opacity:1}
@@ -2594,8 +2654,8 @@ function captureBalances(){
 }
 function saveGame(capture){
   if (capture && !online.active) captureBalances();
-  if (typeof localStorage === 'undefined') return false;
   try {
+    if (typeof localStorage === 'undefined') return false;
     localStorage.setItem(SAVE_KEY, JSON.stringify({
       version: 1,
       savedAt: Date.now(),
@@ -2619,9 +2679,11 @@ function saveGame(capture){
   }
 }
 function loadSave(){
-  if (typeof localStorage === 'undefined') return;
   let raw = null;
-  try { raw = localStorage.getItem(SAVE_KEY); } catch (e) { ui.saveOk = false; }
+  try {
+    if (typeof localStorage === 'undefined') return;
+    raw = localStorage.getItem(SAVE_KEY);
+  } catch (e) { ui.saveOk = false; }
   if (!raw) return;
   let data;
   try { data = JSON.parse(raw); } catch (e) { return; }
@@ -3464,6 +3526,11 @@ function render(){
 }
 
 /* ---------- 覆蓋畫面：開始／擲骰／結算／規則 ---------- */
+function scrollIntoViewSafe(el, block){
+  if (!el || !el.scrollIntoView) return;
+  try { el.scrollIntoView({ block:block }); }
+  catch (e) { try { el.scrollIntoView(); } catch (e2) {} }
+}
 function showOverlay(html){
   const ov = typeof document !== 'undefined' &&
     document.getElementById('overlay');
@@ -7040,7 +7107,7 @@ async function refreshLobby(manual){
       online.lobbyLoading = true;
       renderLobbyBox();
       const box = document.getElementById('lobbyBox');
-      if (box) box.scrollIntoView({ block:'nearest' });
+      scrollIntoViewSafe(box, 'nearest');
     }
     return;
   }
@@ -7050,7 +7117,7 @@ async function refreshLobby(manual){
     online.lobbyLoading = true;
     renderLobbyBox();
     const box = document.getElementById('lobbyBox');
-    if (box) box.scrollIntoView({ block:'nearest' });
+    scrollIntoViewSafe(box, 'nearest');
   }
   try {
     ensureClientId();
@@ -8059,7 +8126,8 @@ function bindUI(){
   $('pauseBtn').addEventListener('click', () => { if (!online.active) setPaused(!scheduler.paused); });
   $('settingsBtn').addEventListener('click', e => {
     const more = document.getElementById('moreSettings');
-    const open = more.classList.toggle('open');
+    more.classList.toggle('open');
+    const open = more.classList.contains('open');
     e.currentTarget.setAttribute('aria-expanded', String(open));
   });
   $('rulesBtn').addEventListener('click', showRulesOverlay);
@@ -8226,7 +8294,7 @@ function bindUI(){
       // 選逸民就直接捲到管理員區，重置／強制清舊桌兩顆按鈕馬上看得到，不用自己找
       if (isAdminIdentity()){
         const bar = document.getElementById('adminBar');
-        if (bar && bar.scrollIntoView) bar.scrollIntoView({ block:'center' });
+        scrollIntoViewSafe(bar, 'center');
       }
       if (online.lobbyLoaded) startLobbyPoll();
     }
@@ -8368,15 +8436,36 @@ function bindUI(){
   });
 }
 
-/* ---------- 啟動 ---------- */
+/* ---------- 啟動 ----------
+   每一步各自 try：任一步在舊瀏覽器出錯（例如 localStorage 存取
+   被擋），也不能擋住後面的綁定與人物主選單，離開按鈕也要能用。 */
 if (typeof document !== 'undefined'){
-  loadSave();   // 讀回點數/紀錄/身分：離開、斷線、關掉重開都接得上
-  G = newGameState(makePlayers(ui.identity));
-  bindUI();
-  document.getElementById('baseInput').value = settings.base;
-  document.getElementById('taiInput').value = settings.perTai;
-  render();
-  showStartOverlay();
+  try { loadSave(); } catch (e) {}   // 讀回點數/紀錄/身分
+  try { G = newGameState(makePlayers(ui.identity)); }
+  catch (e) {
+    try { G = newGameState(makePlayers(null)); } catch (e2) {}
+  }
+  try { bindUI(); } catch (e) {}
+  try {
+    document.getElementById('baseInput').value = settings.base;
+    document.getElementById('taiInput').value = settings.perTai;
+  } catch (e) {}
+  try { render(); } catch (e) {}
+  try { showStartOverlay(); }
+  catch (e) {
+    // 主選單產生失敗時的最小可用版：仍可選人物、開單機／線上／觀戰
+    try {
+      const picks = FAMILY.map((f, i) =>
+        '<button class="pick" data-ov="pick" data-idx="' + i + '">' +
+        '<img src="' + f.avatar + '" alt="' + f.name + '">' +
+        '<span>' + f.name + '</span></button>').join('');
+      showOverlay('<h1>台灣麻將</h1><p><b>先選你是誰</b>：</p>' +
+        '<div class="pickGrid">' + picks + '</div>' +
+        '<button class="bigbtn" data-ov="online-join">線上大廳入座（真人一起玩）</button>' +
+        '<button class="bigbtn" data-ov="start-dice">單機練習（一人＋3電腦）</button>' +
+        '<button class="ghostbtn" data-ov="spectate">單機觀戰：四電腦</button>');
+    } catch (e2) {}
+  }
 }
 if (typeof module !== 'undefined' && module.exports){
   module.exports = { tileName, countsFrom, decompositions, canWinWith, waitTiles,
