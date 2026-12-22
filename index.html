@@ -55,7 +55,7 @@ button{min-height:2.25rem}
 }
 .seat-top{grid-area:top}.seat-left{grid-area:left}.seat-right{grid-area:right}
 .seat-bottom{grid-area:bottom}#center{grid-area:center}
-.seat{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0}
+.seat{display:flex;flex-direction:column;align-items:center;gap:5px;min-width:0;position:relative;z-index:1}
 .seat-left,.seat-right{justify-content:flex-start;padding-top:2px}
 .chip{display:flex;flex-wrap:wrap;gap:4px;align-items:center;justify-content:center;
   background:var(--panel);border:1px solid rgba(217,164,65,.35);border-radius:12px;
@@ -125,11 +125,11 @@ button{min-height:2.25rem}
 .seat-left .meld .tile.mini.claimed,.seat-right .meld .tile.mini.claimed{width:23px;height:16px}
 .seat-left .flowers,.seat-right .flowers{flex-direction:row;flex-wrap:wrap;width:52px;justify-content:center}
 /* ---------- center ---------- */
-#center{display:grid;gap:4px;min-width:0;
+#center{display:grid;gap:4px;min-width:0;position:relative;z-index:3;pointer-events:none;
   grid-template-areas:". rtop ." "rleft info rright" ". rbottom .";
   grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);
   grid-template-rows:auto 1fr auto;align-items:center}
-.riverbox{display:flex;flex-wrap:wrap;gap:2px;justify-content:center;align-content:center;min-height:36px;padding:2px}
+.riverbox{display:flex;flex-wrap:wrap;gap:2px;justify-content:center;align-content:center;min-height:36px;padding:2px;position:relative;z-index:4}
 .river-top{grid-area:rtop}.river-bottom{grid-area:rbottom}
 .river-left{grid-area:rleft}.river-right{grid-area:rright}
 .river-left,.river-right{max-width:118px;margin:0 auto}
@@ -316,7 +316,7 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
   .tile.back-sm{width:11px;height:17px}
   .tile.back-v{width:19px;height:12px}
   .river-left,.river-right{max-width:86px}
-  #info{min-width:128px;padding:8px 9px}
+  #info{min-width:116px;max-width:130px;padding:8px 9px}
   #info .round{font-size:15px}#info .wall{font-size:17px}
   #msg{font-size:12.5px}
   #hand{flex-wrap:wrap;row-gap:8px}
@@ -383,8 +383,7 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
       <button class="pill" id="soundBtn" aria-pressed="true">音效：開</button>
       <button class="pill" id="voiceBtn" aria-pressed="true">語音：開</button>
       <label id="matchChip" title="線上配對：先跟電腦玩，有真人在線上等待時，下一局自動加入取代電腦，不中斷當前局">配對：單機練習 · 等待真人 0</label>
-      <label>種子 <input id="seedInput" type="text" placeholder="本局種子" aria-label="種子碼" style="width:86px"></label>
-      <button class="pill" id="replayBtn" title="用同一個種子碼重播本局（洗牌與電腦決策完全相同）">重播本局</button>
+      <button class="pill" id="replayBtn" title="重播本局（洗牌與電腦決策完全相同）">重播本局</button>
       <button class="pill" id="logBtn">動作紀錄</button>
       <button class="pill" id="revealBtn" aria-pressed="true" disabled>攤牌：開</button>
     </div>
@@ -1528,8 +1527,7 @@ function startHand(seedOverride){
   G.initialWall = G.wall.slice();
   G.wallHash = wallHashOf(G.initialWall);
   logAction(handWindLabel() + '（' + WINDS[G.roundWind] + '風圈）第 ' + G.handNo +
-            ' 局開始，種子碼 ' + G.handSeed +
-            '，牌牆驗證碼 ' + G.wallHash +
+            ' 局開始' +
             '，莊家 ' + G.seats[G.dealerSeat].player.name +
             (G.streak ? '（連莊 ' + G.streak + '）' : ''));
   G.totalKongs = 0;
@@ -3439,7 +3437,7 @@ function centerHTML(){
                 (j.offline ? '·離線' : '') + '）').join('、')
           : '') +
         (G.freshMatchPending ? '<br>桌主已決定開全新局：這局打完進大廳' : '') : '') +
-      (G.handSeed ? '<br>種子 ' + G.handSeed + ' · 驗證碼 ' + G.wallHash : '') + '</div>' +
+      '</div>' +
     '<div class="wall">' + (G.wall.length ? drawable() : '—') +
       ' <small>張可摸（尾牌 ' + reserve() + '）</small></div>' +
     '<div id="msg">' + escHTML(G.message || '') + '</div>' +
@@ -3462,9 +3460,6 @@ function render(){
   renderMatchChip();
   renderLobbyWaitBadge();
   if (online.active) scheduleLobbyWaitPoll();
-  const seedInput = document.getElementById('seedInput');
-  if (seedInput && document.activeElement !== seedInput)
-    seedInput.placeholder = G.handSeed || '本局種子';
   if (online.active) onlineSyncSoon();
 }
 
@@ -3952,11 +3947,10 @@ function showLogOverlay(){
   const wallHTML = revealWall && G.initialWall.length
     ? '<p class="small">牌牆順序（發牌前，左至右共 144 張；莊家先拿 17 張、依序每人 16 張，摸牌由左、補花補槓由右尾牌）：</p>' +
       '<div class="wallOrder">' + G.initialWall.map(t => tileFace(t, 'mini2')).join('') + '</div>'
-    : '<p class="small">牌牆順序於觀戰模式或本局結束後公開；開局時先公布驗證碼，結束後可對照牌牆是否被動過。</p>';
+    : '<p class="small">牌牆順序於觀戰模式或本局結束後公開，可對照牌牆是否被動過。</p>';
   showOverlay(
     '<h2>動作紀錄</h2>' +
-    '<p>本局種子碼 <b>' + (G.handSeed || '—') + '</b> · 牌牆驗證碼 <b>' + (G.wallHash || '—') + '</b></p>' +
-    '<p class="small">洗牌與電腦決策的隨機全部來自種子碼；按「重播本局」用同種子重打，' +
+    '<p class="small">按「重播本局」可重打同一局，' +
     '洗牌、摸牌與電腦每一步都會完全相同。電腦決策只用自己的手牌與公開資訊' +
     '（棄牌河、副露、花牌、剩餘張數），不看牌牆與別人的手牌。</p>' +
     wallHTML +
@@ -4007,7 +4001,7 @@ function showRulesOverlay(){
     '<li>「代打」開啟後電腦連續代打跨局：結算看完自動開下一局，一直打到你按停、或打完北風北（一將結束）自動停；中途按停就把操作還給你。也可以設定出牌時限，逾時自動代打這一手。代打照樣算你的錢。</li>' +
     '<li>「觀戰」模式四個電腦自動對打，可以暫停、加速（速度選「極快」），攤牌可開關。</li>' +
     '<li>離開與存檔：上方紅色「離開」隨時可按，確認後回首頁。每局結算後點數與紀錄立即存檔（本機），離開、斷線或關掉重開都保留，首頁會顯示目前點數，下次帶著繼續打。打到一半按離開，電腦會代打完這一局並結算存檔再回首頁，輸贏照算你的錢（防快輸時離開逃帳）；直接關掉或斷線，未打完的一局不結算作廢，已存的錢不變。整局觀戰不算你的錢，離開時該局不結算。單機點數與紀錄除了存這台裝置，結算後也上傳 server 單機帳（只記真人本人，電腦對手不動他們的單機點數；整局觀戰不上傳），大家在「紀錄」頁單機區看得到，與線上真人帳分開顯示；離線結算先存本機，下次結算或開紀錄時自動補送。線上點數與紀錄由 server 保存。重置與強制清舊桌只有逸民身分能做（首頁選逸民後頭像正下方的管理員區，二次確認）：重置是所有人線上點數回 10,000、累計歸零；強制清舊桌是清掉牌桌殘留回空大廳、點數不變。兩者都保留過去結算紀錄並寫一筆紀錄留痕；其他玩家不能把線上（或單機）點數洗掉重來、也不能清桌。</li>' +
-    '<li>公平驗證：每局有種子碼與牌牆驗證碼，「動作紀錄」可查每一步與牌牆順序（觀戰或局末公開），「重播本局」用同種子重打完全相同。</li>' +
+    '<li>公平驗證：「動作紀錄」可查每一步與牌牆順序（觀戰或局末公開），「重播本局」重打同一局完全相同。</li>' +
     '<li>使用紀錄：上方「紀錄」分<b>線上真人</b>與<b>單機練習</b>兩區，各看各的點數、累計輸贏與最近結算明細（時間、贏家、台數明細、四人輸贏），兩邊都存在 server、大家都看得到。只在按「紀錄」時讀目前這一區（彙總 ≤13 筆＋明細 50 筆），「往前看更多」每次再讀 50 筆，不背景刷新；單機每局結算合併一次 commit 寫入（計 2 筆寫入、0 讀取）。估算一天單機打 100 局、開紀錄看單機區 10 次，約寫入 200 筆、讀取約 630 筆；免費額度每天讀 50,000／寫 20,000。</li>' +
     '<li>代打記帳：找電腦代打還是要算錢。代打／逾時代打／中途切觀戰，電腦替你打的那一局標記「代打局」，但輸贏照樣記你本人——快輸時切成代打也躲不掉。只有開局就是觀戰模式、整局四個電腦對打且你沒下場，才不算你的錢（記「本人·觀戰帳戶」）；觀戰中途接手下場，該局就改算本人。</li>' +
     '<li>電腦難度：簡單會犯錯、不太防守；普通會算向聽、進張與記牌；高手完整記牌讀牌，重視台數、門清價值與防守（現物／筋牌／壁，並推測清一色／碰碰胡跡象調整危險度）。</li></ul>' +
@@ -8097,8 +8091,7 @@ function bindUI(){
     clearTimeout(replayTimer);
     replayArmed = false;
     e.currentTarget.textContent = '重播本局';
-    const custom = document.getElementById('seedInput').value.trim().toUpperCase();
-    replayHand(custom || G.handSeed);
+    replayHand(G.handSeed);
   });
   // 「新局」跟「離開」同一條路：回首頁重開；打到一半一樣先代打完
   // 本局結算存檔，不能用重開逃掉這一局的輸贏
