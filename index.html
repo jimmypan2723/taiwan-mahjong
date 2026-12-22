@@ -400,6 +400,223 @@ table.hist th:first-child,table.hist td:first-child{text-align:left;white-space:
   #banner span{animation:none;opacity:1}
   .htile{transition:none}
 }
+/* ---------- 一畫面版面（手機／平板不用捲動就能玩） ----------
+   整頁固定為視窗高度：上方控制列自然高度，牌桌填滿剩餘高度，
+   中央牌河用 minmax(0,1fr) 吸收多餘／不足空間，玩家手牌永遠
+   貼在牌桌底部看得到，不會被牌桌 min-height 擠出畫面。
+   只用 iOS 12 Safari 支援的寫法（vh、calc、flex、grid、margin），
+   dvh 僅作現代瀏覽器的漸進增強，前面都有 vh fallback。 */
+html,body{height:100%}
+body{height:100vh;height:100dvh;overflow:hidden}
+#app{height:100%;display:flex;flex-direction:column;padding:6px 8px}
+.bar{flex:0 0 auto;padding:2px 0 6px}
+.pill{min-height:30px;padding:4px 11px}
+#tableWrap{flex:1 1 auto;min-height:0}
+#table{height:100%;min-height:0;padding:8px;border-width:8px;
+  grid-template-columns:64px minmax(0,1fr) 64px;
+  grid-template-rows:auto minmax(0,1fr) auto}
+.seat{gap:3px;min-height:0}
+.seat-left,.seat-right{overflow:hidden}
+.seat-top,.seat-bottom{flex-direction:row;flex-wrap:wrap;
+  justify-content:center;align-items:center;align-content:flex-end}
+.seat-top{align-content:flex-start}
+#statusLine,#actions,#hand,.seat-bottom .hint{flex:0 0 100%}
+.chip{padding:3px 8px}
+.avatar{width:24px;height:24px}
+.tile.mini{width:21px;height:29px;font-size:11px}
+.tile.mini.claimed{width:29px;height:21px}
+.tile.back-sm{width:13px;height:19px}
+.tile.back-v{width:17px;height:11px}
+.backs.vert{width:38px}
+.melds{gap:4px}
+#center{min-height:0;overflow:hidden;
+  grid-template-rows:auto minmax(0,1fr) auto;
+  /* 欄寬用比例固定：中欄若用 auto 會被上下牌河的內容撐滿，
+     把左右牌河擠到 0 寬看不到棄牌 */
+  grid-template-columns:minmax(0,1fr) minmax(0,2.2fr) minmax(0,1fr)}
+.riverbox{min-height:0;overflow:hidden;align-content:flex-start;padding:1px}
+.river-left,.river-right{max-width:230px;width:100%;justify-self:center}
+#info{justify-self:center;width:100%}
+.tile.river{width:22px;height:30px;font-size:11.5px}
+#info{min-width:140px;max-width:210px;padding:6px 10px}
+#info .meta{line-height:1.45}
+#msg{margin-top:3px}
+#lastTile{min-height:36px;margin-top:2px}
+#lastTile .tile{width:26px;height:36px;font-size:14px}
+#statusLine{font-size:13px;min-height:1.35em}
+#actions{min-height:40px;padding:2px 0}
+.act{padding:7px 18px;font-size:16px}
+/* 手牌寬度隨畫面縮放：17 張永遠一排塞得下（平板不再溢出被切掉），
+   寬螢幕上限 46px；手機改兩排（見下方 640px 規則） */
+.htile{flex:1 1 0;width:auto;min-width:0;max-width:46px;height:56px;font-size:18px}
+.htile.drawn{margin-left:8px}
+/* 大廳提示浮牌移到手牌上方，不蓋住未打的手牌 */
+#lobbyWaitBadge{bottom:118px;
+  bottom:calc(env(safe-area-inset-bottom,0px) + 118px);
+  bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 118px)}
+/* 主選單／覆蓋頁：從畫面頂端開始、整頁可捲，不用 flex 置中
+   （舊 Safari 置中＋巢狀捲動會把人物選單擠到下方選不到） */
+#overlay{padding:8px;overflow-y:auto;-webkit-overflow-scrolling:touch}
+#overlay.show{display:block}
+.card{margin:0 auto;max-height:none;overflow:visible;padding:16px 18px 14px}
+.card h1{font-size:27px;margin-bottom:2px}
+.card p{margin:5px 0;line-height:1.6}
+.pickGrid{grid-gap:8px;gap:8px;margin:8px 0}
+.pick{padding:7px 3px 5px;gap:2px}
+.pick img{width:48px;height:48px}
+.bigbtn{padding:11px 30px;font-size:18px;margin:7px 4px 2px}
+.ghostbtn{padding:9px 20px;margin:7px 4px 2px}
+.modeSection{margin-top:12px;padding-top:4px}
+.modeSection h3{margin:4px 0 2px}
+.onlineBox{padding:8px 11px;line-height:1.6;margin:7px 0}
+.noteBox{padding:8px 11px;line-height:1.6;margin:7px 0}
+.adminBar{padding:8px 11px;margin:8px 0}
+/* 平板（含 iPad 直向 768／橫向 1024）：設定收進「設定」鈕，
+   控制列不再包好幾排把牌桌擠出畫面 */
+@media (max-width:1100px){
+  #settingsBtn{display:inline-block}
+  #moreSettings{display:none;width:100%;flex-wrap:wrap;gap:4px;justify-content:center}
+  #moreSettings.open{display:flex}
+  .seat-bottom .hint{display:none}
+  #table{grid-template-columns:58px minmax(0,1fr) 58px}
+  #info{min-width:128px;max-width:178px}
+  .tile.river{width:20px;height:27px;font-size:11px}
+  .seat-left .meld,.seat-right .meld{width:54px}
+  .seat-left .meld .tile.mini,.seat-right .meld .tile.mini{width:14px;height:20px;font-size:8.5px}
+  .seat-left .meld .tile.mini.claimed,.seat-right .meld .tile.mini.claimed{width:20px;height:14px}
+  .seat-left .flowers,.seat-right .flowers{width:46px}
+}
+/* 手機直向（390x844 等）：手牌兩排、牌河與中央資訊縮小 */
+@media (max-width:640px){
+  #app{padding:4px}
+  .bar{gap:4px;padding-bottom:4px}
+  .pill{min-height:28px;padding:3px 8px;font-size:12px}
+  .bar label{padding:2px 7px;font-size:12px}
+  #table{border-width:6px;border-radius:16px;padding:5px;grid-gap:4px;gap:4px;
+    grid-template-columns:46px minmax(0,1fr) 46px}
+  .chip{font-size:11.5px;padding:2px 6px}
+  .avatar{width:20px;height:20px}
+  .seat-left .chip,.seat-right .chip{padding:4px 2px}
+  .tile.mini{width:18px;height:25px;font-size:9.5px}
+  .tile.mini.claimed{width:25px;height:18px}
+  .tile.back-sm{width:11px;height:16px}
+  .tile.back-v{width:15px;height:10px}
+  .backs.vert{width:34px}
+  .tile.river{width:17px;height:24px;font-size:10px}
+  .riverbox{gap:1px}
+  #center{grid-gap:3px;gap:3px}
+  #info{min-width:104px;max-width:120px;padding:5px 6px;border-radius:12px}
+  #info .round{font-size:14px}
+  #info .meta{font-size:11px;line-height:1.4}
+  #info .wall{font-size:16px}
+  #msg{font-size:12px;min-height:1.3em}
+  #lastTile{min-height:33px}
+  #lastTile .tile{width:24px;height:33px;font-size:13px}
+  #statusLine{font-size:12.5px}
+  #actions{min-height:38px}
+  .act{padding:7px 14px;font-size:15px}
+  #hand{flex-wrap:wrap;row-gap:6px;padding-top:4px}
+  .htile{flex:0 0 calc((100% - 16px)/9);max-width:none;height:50px;font-size:17px}
+  .htile.drawn{margin-left:0}
+  #lobbyWaitBadge{bottom:156px;
+    bottom:calc(env(safe-area-inset-bottom,0px) + 156px);
+    bottom:calc(max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px)) + 156px)}
+  .card{padding:13px 12px 12px}
+  .card h1{font-size:24px}
+  .pickGrid{grid-template-columns:repeat(auto-fill,minmax(58px,1fr));
+    grid-gap:6px;gap:6px;margin:6px 0}
+  .pick{padding:6px 2px 5px}
+  .pick img{width:40px;height:40px}
+  .pick span{font-size:13px}
+  .pick .pickScore{font-size:10.5px}
+  .bigbtn{padding:10px 20px;font-size:16.5px}
+  .ghostbtn{padding:8px 15px;font-size:14px}
+  .onlineBox,.noteBox{font-size:12.5px;padding:7px 9px}
+  .adminBtns .dangerbtn{min-height:48px;font-size:14px}
+}
+/* 矮畫面（iPad 橫向 1024x768 等）：整體再壓一級 */
+@media (max-height:820px){
+  .bar{padding-bottom:4px}
+  .pill{min-height:26px;padding:2px 9px;font-size:12px}
+  #table{padding:6px;border-width:6px}
+  .chip{font-size:12px;padding:2px 7px}
+  .avatar{width:20px;height:20px}
+  .tile.mini{width:19px;height:26px;font-size:10px}
+  .tile.mini.claimed{width:26px;height:19px}
+  .tile.river{width:19px;height:26px;font-size:10.5px}
+  #info{padding:5px 8px}
+  #info .round{font-size:15px}
+  #info .meta{font-size:11.5px;line-height:1.4}
+  #info .wall{font-size:17px}
+  #msg{font-size:12.5px}
+  #lastTile{min-height:30px}
+  #lastTile .tile{width:22px;height:30px;font-size:12.5px}
+  #statusLine{font-size:12.5px;min-height:1.25em}
+  #actions{min-height:36px}
+  .act{padding:6px 16px;font-size:15px}
+  .htile{height:47px;font-size:16.5px}
+  .card h1{font-size:24px}
+  .card{padding:12px 16px}
+  .pickGrid{grid-gap:6px;gap:6px;margin:6px 0}
+  .pick{padding:5px 3px 4px}
+  .pick img{width:42px;height:42px}
+  .modeSection{margin-top:8px}
+  .onlineBox{padding:6px 10px;margin:5px 0}
+  .bigbtn{padding:9px 24px;font-size:16.5px;margin-top:5px}
+  .ghostbtn{padding:7px 16px;font-size:14px;margin-top:5px}
+}
+@media (max-width:640px) and (max-height:820px){
+  .htile{height:48px}
+  .tile.river{width:17px;height:24px;font-size:10px}
+}
+/* 手機橫向等極矮畫面：手牌一排、中央只留必要資訊 */
+@media (max-height:520px){
+  #app{padding:3px 5px}
+  .bar{gap:3px;padding-bottom:3px}
+  .pill{min-height:22px;padding:1px 7px;font-size:11px}
+  .bar label{padding:1px 6px;font-size:11px}
+  #table{border-width:4px;border-radius:14px;padding:4px;grid-gap:3px;gap:3px;
+    grid-template-columns:44px minmax(0,1fr) 44px}
+  .chip{font-size:11px;padding:1px 6px}
+  .avatar{width:16px;height:16px;border-width:1px}
+  .tile.mini{width:15px;height:21px;font-size:8.5px}
+  .tile.mini.claimed{width:21px;height:15px}
+  .tile.back-sm{width:10px;height:14px}
+  .tile.back-v{width:13px;height:9px}
+  .backs.vert{width:30px}
+  .tile.river{width:14px;height:19px;font-size:8.5px}
+  #info{min-width:112px;max-width:160px;padding:4px 7px}
+  #info .round{font-size:13px}
+  #info .meta{display:none}
+  #info .wall{font-size:14px}
+  #msg{font-size:11.5px;min-height:1.2em}
+  #lastTile{display:none}
+  #statusLine{font-size:11.5px;min-height:1.2em}
+  #actions{min-height:30px;padding:1px 0}
+  .act{padding:4px 12px;font-size:13.5px}
+  .htile{height:38px;font-size:14.5px}
+  .card{padding:10px 14px}
+  .card h1{font-size:21px}
+  .pickGrid{grid-template-columns:repeat(auto-fill,minmax(64px,1fr));margin:5px 0}
+  .pick img{width:34px;height:34px}
+  .pick span{font-size:12.5px}
+  .bigbtn{padding:8px 20px;font-size:15.5px}
+  .ghostbtn{padding:6px 14px;font-size:13px}
+}
+/* 舊 Safari 無 flex gap：新版面改用 margin 補間距 */
+@supports not (gap:1px){
+  .seat-top>*,.seat-bottom>*{margin:0 2px 3px}
+  #statusLine,#actions,#hand{margin-left:0;margin-right:0}
+  #hand>*{margin-right:2px;margin-bottom:0}
+  #hand>*:last-child{margin-right:0}
+  @media (max-width:640px){
+    #hand>*{margin-bottom:6px}
+    .htile{flex:0 0 calc((100% - 18px)/9)}
+  }
+  @media (max-width:1100px){
+    #moreSettings>*{margin:2px}
+  }
+}
 </style>
 </head>
 <body>
@@ -3576,10 +3793,7 @@ function showStartOverlay(){
   showOverlay(
     '<h1>台灣麻將</h1>' +
     (ui.leaveSummary ? '<p><b>' + escHTML(ui.leaveSummary) + '</b></p>' : '') +
-    '<p>16 張制，<b>線上真人隨到隨打</b>：1 人也能開桌（3 電腦補），' +
-    '2–3 人空位電腦補，4 人全真人，不用等滿。第一次玩每人 <b>10,000</b> 點；' +
-    '底 <b>' + settings.base + '</b>、每台 <b>' + settings.perTai + '</b>。</p>' +
-    saveHTML +
+    (ui.saveOk ? '' : saveHTML) +
     '<p><b>先選你是誰</b>（頭像下是他目前的點數），電腦會用其他家人頭像陪打：</p>' +
     '<div class="pickGrid">' + picks + '</div>' +
     (isAdminIdentity()
@@ -3592,11 +3806,37 @@ function showStartOverlay(){
         '<button class="dangerbtn clearBtn" data-ov="admin-clear">管理員：強制清舊桌<br>（回空大廳）</button>' +
         '</div></div>'
       : '') +
+    '<div class="modeSection"><h3>線上真人一起玩</h3>' +
+    '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
+      '線上大廳入座（真人一起玩）</button>' +
+    (ui.identity == null ? '<p class="small">請先在上面選你是誰，才能入座。</p>'
+      : '<p class="small">以「' + FAMILY[ui.identity].name + '」身分入座。</p>') +
+    '<button class="ghostbtn" id="lobbyRefreshBtn" data-ov="lobby-refresh"' +
+      (online.lobbyLoading ? ' disabled' : '') + '>' +
+      (online.lobbyLoading ? '連線中…請稍等'
+        : online.lobbyLoaded ? '重新整理線上大廳' : '查看線上大廳') + '</button>' +
+    '<button class="ghostbtn" data-ov="online-spectate">觀戰線上牌桌</button>' +
+
+    '<div class="onlineBox" id="lobbyBox">' + lobbyHTML() + '</div>' +
+    '</div>' +
+    '<div class="modeSection"><h3>單機練習</h3>' +
+    '<button class="bigbtn" data-ov="start-dice"' + (ui.identity == null ? ' disabled' : '') + '>' +
+      '單機練習（一人＋3電腦）</button>' +
+    '<button class="ghostbtn" data-ov="spectate">單機觀戰：四電腦</button>' +
+    '<p class="small">不用等家人，自己一人練習；結算後點數與紀錄會上傳 ' +
+    'server 單機帳，大家在「紀錄」頁的單機區都看得到，' +
+    '跟線上點數分開顯示，不影響線上牌桌。本機也同時存檔，離線打完下次自動補送。</p>' +
+    '</div>' +
+    '<button class="ghostbtn" data-ov="rules">規則</button>' +
+    '<button class="ghostbtn" data-ov="history">紀錄</button>' +
+    '<p>16 張制，<b>線上真人隨到隨打</b>：1 人也能開桌（3 電腦補），' +
+    '2–3 人空位電腦補，4 人全真人，不用等滿。第一次玩每人 <b>10,000</b> 點；' +
+    '底 <b>' + settings.base + '</b>、每台 <b>' + settings.perTai + '</b>。</p>' +
+    (ui.saveOk ? saveHTML : '') +
     '<p class="small">開局先擲骰決定東南西北座位，點數最高者坐東家做莊。' +
     '一將打東、南、西、北四圈（東風東…北風北），每圈四莊、連莊不換莊。' +
     '玩到一半不想玩，按上方紅色「離開」：電腦會代打完這一局並結算存檔，再回首頁（輸贏照算你的錢）。' +
     '按「代打」後電腦會連續代打跨局，一直到你按停、或打完北風北自動停；代打照樣算你的錢。只有整局觀戰（四個電腦對打）不算你的錢。</p>' +
-    '<div class="modeSection"><h3>線上真人一起玩</h3>' +
     '<p class="small">家人從各自的手機進同一桌。入座後先停在大廳看誰在桌上，' +
     '按「開始打牌」才開打，不會直接變一人玩；桌上沒有其他真人時會顯示' +
     '「線上桌：你＋3電腦（等真人加入）」。如果牌局已經打一半，按入座會先讓你選：' +
@@ -3609,27 +3849,7 @@ function showStartOverlay(){
     '逾 90 秒無心跳的殘留座位立刻標離線轉電腦；同身分換裝置回來直接接管舊座位，' +
     '不會一直看到自己還在桌上。無真人坐在桌上的舊局／殘留局會自動快速打完當前一局結算回大廳，不用手動清桌。' +
     '四個座位都代打／離線、無真人坐在桌上時，電腦會自動快速代打完這一局（不逐歩同步寫入、省額度），結算後回大廳等待、不開新局，不用手動清桌；真人入座按開始才開新局。單機練習維持慢慢代打／觀戰。' +
-    '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置與強制清舊桌（選逸民後，頭像正下方的管理員區兩顆紅色按鈕並排），其他人不能重置或清桌。</p>' +
-    '<div class="onlineBox" id="lobbyBox">' + lobbyHTML() + '</div>' +
-    '<button class="bigbtn" data-ov="online-join"' + (ui.identity == null ? ' disabled' : '') + '>' +
-      '線上大廳入座（真人一起玩）</button>' +
-    (ui.identity == null ? '<p class="small">請先在上面選你是誰，才能入座。</p>'
-      : '<p class="small">以「' + FAMILY[ui.identity].name + '」身分入座。</p>') +
-    '<button class="ghostbtn" id="lobbyRefreshBtn" data-ov="lobby-refresh"' +
-      (online.lobbyLoading ? ' disabled' : '') + '>' +
-      (online.lobbyLoading ? '連線中…請稍等'
-        : online.lobbyLoaded ? '重新整理線上大廳' : '查看線上大廳') + '</button>' +
-    '<button class="ghostbtn" data-ov="online-spectate">觀戰線上牌桌</button></div>' +
-
-    '<div class="modeSection"><h3>單機練習</h3>' +
-    '<p class="small">不用等家人，自己一人練習；結算後點數與紀錄會上傳 ' +
-    'server 單機帳，大家在「紀錄」頁的單機區都看得到，' +
-    '跟線上點數分開顯示，不影響線上牌桌。本機也同時存檔，離線打完下次自動補送。</p>' +
-    '<button class="bigbtn" data-ov="start-dice"' + (ui.identity == null ? ' disabled' : '') + '>' +
-      '單機練習（一人＋3電腦）</button>' +
-    '<button class="ghostbtn" data-ov="spectate">單機觀戰：四電腦</button></div>' +
-    '<button class="ghostbtn" data-ov="rules">規則</button>' +
-    '<button class="ghostbtn" data-ov="history">紀錄</button>'
+    '線上點數與紀錄存在 Firebase server；只有逸民身分有管理員重置與強制清舊桌（選逸民後，頭像正下方的管理員區兩顆紅色按鈕並排），其他人不能重置或清桌。</p>'
   );
 }
 const DICE_FACES = ['⚀','⚁','⚂','⚃','⚄','⚅'];
@@ -7038,9 +7258,7 @@ function lobbyHTML(){
       lobbyUpdatedLabel() + updating;
   if (!online.lobbyLoaded)
     return head + '<span class="small">按「查看線上大廳」看誰在桌上；' +
-      '選好身分按「線上大廳入座（真人一起玩）」加入大廳，入座後按開始才開打；' +
-      '牌局打一半時入座可選「下一局加入目前將」或「等全新局」，' +
-      '桌上的人可選跳出玩新局或等她加入舊局。</span>';
+      '選好身分按入座加入，入座後按開始才開打。</span>';
   const snap = online.lobbySnapshot;
   if (!snap)
     return head + '目前是<b>空桌</b>：第一位入座的人開桌當桌主，' +
